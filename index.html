@@ -2408,14 +2408,14 @@ function paintOrthoView(ctx, key, M, sc){
   ctx.fill();
 
   // 轮廓：被另一个立体表面挡住的段落直接断开——相贯后该处已无棱线，画虚线反而是错的
-  const outline=(poly,other,color)=>{
+  const outline=(poly,other,color,extraHide)=>{
     const pts=[];
     for(let i=0;i<poly.length;i++){
       const a=poly[i], b=poly[(i+1)%poly.length];
       const n=Math.max(1,Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])*sc/3.2));
       for(let k=0;k<n;k++){
         const t=k/n, u=a[0]+(b[0]-a[0])*t, v=a[1]+(b[1]-a[1])*t;
-        pts.push({u,v,hid:occludedAt(u,v,key,other)});
+        pts.push({u,v,hid:occludedAt(u,v,key,other) || (extraHide ? extraHide(u,v) : false)});
       }
     }
     let i=0;
@@ -2431,7 +2431,14 @@ function paintOrthoView(ctx, key, M, sc){
     }
   };
   outline(A.poly,'B','rgba(150,184,230,.66)');
-  outline(B.poly,'A','rgba(210,180,126,.58)');
+  /* 主视图里从体的上、下转向轮廓线穿过主体那一段，落在筒的内腔里：
+     内腔是空的，occludedAt 只问"在不在对方材料里"，判不到它被挡住，
+     于是被当成可见线留了下来——主视图正中就凭空多出两条横线。
+     这一段其实被主体的前壁整段遮着，且相贯线已在孔口把界限交代清楚，省略不画。 */
+  const hideInMain = (key==='front' && pipe.type==='cylinder')
+    ? (u,v)=>Math.abs(u)<=PIPE_A.R+1e-9 && Math.abs(v)<=PIPE_A.H+1e-9
+    : null;
+  outline(B.poly,'A','rgba(210,180,126,.58)',hideInMain);
 
   // 孔口：正对筒口时是看得见的棱线（实线），侧看时按国标画虚线
   if(A.bore){
