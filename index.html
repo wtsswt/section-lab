@@ -182,6 +182,32 @@
   }
   .eq-box p{font-size:9.5px;line-height:1.6;color:var(--faint);margin-top:5px;}
 
+  /* 旋转点：θ / φ 绕它转动，h 从它沿法向量起算 */
+  .pivot-row{display:flex;flex-direction:column;gap:6px;margin-top:2px;}
+  .pivot-row select{
+    width:100%;height:29px;line-height:29px;padding:0 24px 0 8px;border-radius:7px;cursor:pointer;
+    border:1px solid var(--line-soft);background:rgba(122,160,214,.05);
+    color:#cdd9e8;font-family:var(--sans);font-size:11px;letter-spacing:.03em;
+    outline:none;appearance:none;
+    background-image:linear-gradient(45deg,transparent 50%,rgba(217,185,120,.6) 50%),
+                     linear-gradient(135deg,rgba(217,185,120,.6) 50%,transparent 50%);
+    background-position:calc(100% - 13px) 12px, calc(100% - 8px) 12px;
+    background-size:5px 5px,5px 5px;background-repeat:no-repeat;
+  }
+  .pivot-row select:hover{border-color:rgba(217,185,120,.4);color:var(--gold-hi);}
+  .pivot-row select:focus{border-color:rgba(217,185,120,.55);}
+  .pivot-row select option{background:#0d131d;color:#cdd9e8;}
+  .pivot-val{
+    display:flex;justify-content:space-between;align-items:baseline;gap:6px;margin-top:4px;
+    font-family:var(--mono);font-size:9px;color:var(--gold-dim);
+  }
+  .pivot-val span{color:var(--faint);letter-spacing:.1em;}
+  .pivot-tag{
+    display:inline-block;padding:1px 5px;border-radius:4px;font-family:var(--mono);font-size:8px;
+    letter-spacing:.1em;color:var(--gold-dim);border:1px solid rgba(217,185,120,.28);
+    background:rgba(217,185,120,.07);
+  }
+
   /* ---------- stage ---------- */
   .stage-col{
     position:relative; display:flex; min-width:0; min-height:0;
@@ -565,9 +591,16 @@ var _hmt = _hmt || [];
       <div id="planeWrap">
         <div class="sec-head" style="margin-top:14px"><h3>平面方程</h3><span>PLANE EQ.</span></div>
         <div class="eq-box">
-          <code id="eqLine">0.58x + 0.58y + 0.58z = 0.00</code>
+          <code id="eqLine">0.58x + 0.58y + 0.58z = 1.50</code>
           <p>法向由倾角 θ 与方位 φ 决定，偏移 h 沿法向平移平面。</p>
         </div>
+
+        <div class="sec-head" style="margin-top:14px"><h3>旋转点</h3><span>PIVOT</span></div>
+        <div class="pivot-row">
+          <select id="pivotSel"></select>
+          <div class="pivot-val"><span id="pivotName">中心</span><b id="pivotVal">(0.00, 0.00, 0.00)</b></div>
+        </div>
+        <p class="hint" id="pivotHint">平面绕该点旋转：θ、φ 只改姿态，h 是从该点沿法向量量起的距离。h = 0 时平面恰好过该点。</p>
       </div>
 
       <div id="pipePanel" class="hidden-block">
@@ -682,6 +715,12 @@ var _hmt = _hmt || [];
       </div>
       </div>
 
+      <div id="secOrthoWrap">
+        <div class="sec-head" style="margin-top:14px"><h3>三视图</h3><span>ORTHOGRAPHIC</span></div>
+        <div class="ortho-card"><canvas id="orthoSec"></canvas></div>
+        <p class="foot-note" id="secOrthoNote">第一角投影，长对正 · 高平齐 · 宽相等。实线为可见的截交线投影，虚线为被立体挡住的段落。</p>
+      </div>
+
       <div id="pipeRight" class="hidden-block">
         <div class="sec-head"><h3>相贯线判型</h3><span>INTERSECTION</span></div>
         <div class="crit">
@@ -704,6 +743,12 @@ var _hmt = _hmt || [];
         <div class="sec-head" style="margin-top:14px"><h3>三视图</h3><span>ORTHOGRAPHIC</span></div>
         <div class="ortho-card"><canvas id="ortho"></canvas></div>
         <p class="foot-note">第一角投影，长对正 · 高平齐 · 宽相等。金色为相贯线投影，虚线为被遮挡的轮廓。</p>
+
+        <div id="cutWrap">
+          <div class="sec-head" style="margin-top:14px"><h3>剖面图</h3><span>SECTION CUT</span></div>
+          <div class="ortho-card"><canvas id="cutView"></canvas></div>
+          <p class="foot-note" id="cutNote">剖切平面 y = 0：过主体轴线、垂直于从体轴线。斜线为材料，空处为内腔，中间那个缺口就是相贯线在剖面上的痕迹。</p>
+        </div>
       </div>
 
       <div class="sec-head" style="margin-top:14px"><h3>视角</h3><span>CAMERA</span></div>
@@ -1272,11 +1317,71 @@ function classifySection(solid, plane, sec){
       : `边长 ${info.lmin.toFixed(2)}–${info.lmax.toFixed(2)} · 内角 ${info.amin.toFixed(1)}°–${info.amax.toFixed(1)}°`
   };
 }
-function planeOf(state){
+/* ---------------- 旋转点 ----------------
+   平面不再绕"自己在中轴上的那个点"转，而是绕立体的一个顶点转：
+   θ、φ 只改姿态，平面始终咬着这个点，h 再从它沿法向量量出距离。
+   这样"过顶点的截平面慢慢倒下去、截面由小三角形长成六边形"才看得见。 */
+let pivotCache = null;
+
+function pivotList(){
+  if(pivotCache) return pivotCache;
+  const L = [{label:'中心 · 原点', tag:'CENTER', p:[0,0,0]}];
+  if(!solid){ pivotCache=L; return L; }
+
+  if(solid.key==='cone'){
+    L.push({label:'锥顶', tag:'APEX', p:[0,0,CONE.apex]});
+    L.push({label:'底心', tag:'BASE', p:[0,0,-CONE.h]});
+    for(let i=0;i<4;i++){
+      const a=i*Math.PI/2;
+      L.push({label:`底圆 ${i*90}°`, tag:'RIM', p:[CONE.r*Math.cos(a),CONE.r*Math.sin(a),-CONE.h]});
+    }
+  } else if(solid.key==='cylinder'){
+    L.push({label:'上底心', tag:'TOP', p:[0,0,CYL.h]});
+    L.push({label:'下底心', tag:'BOT', p:[0,0,-CYL.h]});
+    for(const z of [CYL.h,-CYL.h]){
+      const pre = z>0 ? '上底圆' : '下底圆';
+      for(let i=0;i<4;i++){
+        const a=i*Math.PI/2;
+        L.push({label:`${pre} ${i*90}°`, tag:'RIM', p:[CYL.r*Math.cos(a),CYL.r*Math.sin(a),z]});
+      }
+    }
+  } else if(solid.key==='sphere'){
+    L.push({label:'球顶 +Z', tag:'POLE', p:[0,0,SPH.R]});
+    L.push({label:'球底 −Z', tag:'POLE', p:[0,0,-SPH.R]});
+    L.push({label:'+X 极点', tag:'POLE', p:[SPH.R,0,0]});
+    L.push({label:'−X 极点', tag:'POLE', p:[-SPH.R,0,0]});
+    L.push({label:'+Y 极点', tag:'POLE', p:[0,SPH.R,0]});
+    L.push({label:'−Y 极点', tag:'POLE', p:[0,-SPH.R,0]});
+  } else {
+    // 多面体：去重后的真顶点，按 z 从高到低、同高按方位角排，编号 V1…Vn
+    const uniq = [];
+    for(const p of solid.verts){
+      if(uniq.some(q=>Math.hypot(q[0]-p[0],q[1]-p[1],q[2]-p[2])<1e-4)) continue;
+      uniq.push(p);
+    }
+    uniq.sort((a,b)=> b[2]-a[2] || Math.atan2(a[1],a[0])-Math.atan2(b[1],b[0]));
+    uniq.forEach((p,i)=>L.push({label:`顶点 V${i+1}`, tag:'VERTEX', p}));
+  }
+  pivotCache=L;
+  return L;
+}
+function invalidatePivots(){ pivotCache=null; }
+
+function pivotOf(){
+  const L=pivotList();
+  return L[clamp(Math.round(state.pivot)||0,0,L.length-1)];
+}
+
+function planeNormal(){
   const th = state.tilt*DEG, ph = state.azim*DEG;
-  const n = [Math.sin(th)*Math.cos(ph), Math.sin(th)*Math.sin(ph), Math.cos(th)];
+  return [Math.sin(th)*Math.cos(ph), Math.sin(th)*Math.sin(ph), Math.cos(th)];
+}
+
+function planeOf(state){
+  const n = planeNormal();
+  const P = pivotOf().p;
   const R = 1.5;
-  return {n, d: state.off * R * 1.05};
+  return {n, d: V.dot(n,P) + state.off * R * 1.05, P};
 }
 
 function planeBasis(n){
@@ -1382,6 +1487,7 @@ function sectionName(sec){
 const state = {
   type:'cube', faces:6, mode:'section',
   tilt:54.7, azim:45, off:0,
+  pivot:0,                       // 旋转点在 pivotList() 里的序号，0 = 立体中心
   yaw:52, pitch:21, dist:6.4,
   showEdges:true, showPlane:true,
   auto:false, compare:false
@@ -2146,6 +2252,135 @@ function drawOrtho(){
     ctx.fillText(ORTHO_FRAMES[fr.key].label, fr.cx-xr*s, fr.labY);
   }
 }
+/* =========================================================
+   11b. 截交模式的三视图
+   ========================================================= */
+/* 立体外接盒：三视图共用一套比例，取各方向的最大绝对值，保证长对正、高平齐 */
+function secBox(){
+  let xr=0, yr=0, zr=0;
+  if(solid){
+    for(const p of solid.verts){
+      xr=Math.max(xr,Math.abs(p[0]));
+      yr=Math.max(yr,Math.abs(p[1]));
+      zr=Math.max(zr,Math.abs(p[2]));
+    }
+  }
+  return {xr:xr+0.05, yr:yr+0.05, zr:zr+0.05, gap:0.42};
+}
+
+/* 点是否在立体内部。截交线的可见性就靠它判：
+   把截交线上一点朝观察者挪一丁点，挪出去说明那片表面朝着眼睛，这一段可见；
+   还在里头就说明被立体自己挡着，画虚线。多面体是凸的，直接用各面的外法向半空间判。 */
+function insideSec(p){
+  if(!solid) return false;
+  const k=solid.key;
+  if(k==='cylinder') return Math.abs(p[2])<=CYL.h && p[0]*p[0]+p[1]*p[1]<=CYL.r*CYL.r;
+  if(k==='sphere')   return p[0]*p[0]+p[1]*p[1]+p[2]*p[2]<=SPH.R*SPH.R;
+  if(k==='cone'){
+    const t=(CONE.apex-p[2])/CONE.H;
+    if(t<-1e-9||t>1+1e-9) return false;
+    const rr=CONE.r*t;
+    return p[0]*p[0]+p[1]*p[1]<=rr*rr;
+  }
+  for(let i=0;i<solid.faces.length;i++){
+    if(V.dot(solid.normals[i], V.sub(p,solid.centers[i])) > 1e-6) return false;
+  }
+  return true;
+}
+
+function drawOrthoSec(){
+  const el=document.getElementById('orthoSec');
+  if(!el || !solid) return;
+  const r=el.getBoundingClientRect();
+  if(r.width<24||r.height<24) return;
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  const w=r.width, h=r.height;
+  if(el.width!==Math.round(w*dpr)||el.height!==Math.round(h*dpr)){
+    el.width=Math.round(w*dpr); el.height=Math.round(h*dpr);
+  }
+  const ctx=el.getContext('2d');
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+
+  const {xr,yr,zr,gap}=secBox(), pad=8, labH=13;
+  const tw=2*xr+gap+2*yr, th=2*zr+gap+2*yr;
+  const s=Math.min((w-2*pad)/tw,(h-2*pad-labH)/th);
+  const ox=(w-tw*s)/2;
+  const oy=(h-(th*s+labH))/2+labH;
+  const fcx=ox+xr*s, fcy=oy+zr*s;                                  // 主视
+  const lcx=ox+(2*xr+gap)*s+yr*s, lcy=fcy;                         // 左视
+  const tcx=fcx, tcy=oy+(2*zr+gap)*s+yr*s;                         // 俯视
+
+  const frames=[
+    {key:'front',cx:fcx,cy:fcy,labY:oy-4},
+    {key:'left', cx:lcx,cy:lcy,labY:oy-4},
+    {key:'top',  cx:tcx,cy:tcy,labY:tcy-yr*s-4}
+  ];
+
+  for(const fr of frames){
+    const F=ORTHO_FRAMES[fr.key];
+    const M=p=>{ const [u,v]=F.uv(p); return {x:fr.cx+u*s, y:fr.cy+v*s}; };
+    const toEye=[-F.dir[0],-F.dir[1],-F.dir[2]];
+
+    // —— 立体轮廓
+    const vis=[], hid=[];
+    for(const e of solid.edges){
+      // 回转体的细分线不画，但轮廓线（两个邻面一个朝前一个朝后）必须留
+      if(solid.smooth && e.f.length>1 && e.angle<55){
+        const a=V.dot(solid.normals[e.f[0]],toEye)>0;
+        const b=V.dot(solid.normals[e.f[1]],toEye)>0;
+        if(a===b) continue;
+      }
+      let hidden=false;
+      if(e.f.length) hidden = e.f.every(fi=>V.dot(solid.normals[fi],toEye) < 1e-3);
+      const A=M(solid.verts[e.a]), B=M(solid.verts[e.b]);
+      (hidden?hid:vis).push([A,B]);
+    }
+    if(hid.length){
+      ctx.save(); ctx.setLineDash([3.2,3.4]);
+      ctx.strokeStyle='rgba(146,180,228,.32)'; ctx.lineWidth=1;
+      ctx.beginPath(); for(const [A,B] of hid){ ctx.moveTo(A.x,A.y); ctx.lineTo(B.x,B.y); } ctx.stroke();
+      ctx.restore();
+    }
+    ctx.strokeStyle='rgba(158,190,232,.6)'; ctx.lineWidth=1.15; ctx.lineJoin='round';
+    ctx.beginPath(); for(const [A,B] of vis){ ctx.moveTo(A.x,A.y); ctx.lineTo(B.x,B.y); } ctx.stroke();
+
+    // —— 截交线投影：可见段实线，被立体挡住的段虚线
+    if(section && section.pts.length>2){
+      const pts=section.pts.map(p=>{
+        const q=M(p);
+        q.vis = !insideSec(V.add(p, V.mul(toEye,0.012)));
+        return q;
+      });
+      // 截面投影铺一层淡淡的底：大部分边落在轮廓线上，只描线会看起来像凭空多了两道斜杠
+      ctx.beginPath();
+      pts.forEach((q,i)=> i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y));
+      ctx.closePath();
+      ctx.fillStyle='rgba(217,185,120,.11)'; ctx.fill();
+      const vs=[], hs=[];
+      for(let i=0;i<pts.length;i++){
+        const a=pts[i], b=pts[(i+1)%pts.length];
+        (a.vis&&b.vis?vs:hs).push([a,b]);
+      }
+      const stroke=(arr,color,width,dash)=>{
+        if(!arr.length) return;
+        ctx.save(); ctx.setLineDash(dash||[]);
+        ctx.strokeStyle=color; ctx.lineWidth=width; ctx.lineJoin='round';
+        ctx.beginPath(); for(const [A,B] of arr){ ctx.moveTo(A.x,A.y); ctx.lineTo(B.x,B.y); } ctx.stroke();
+        ctx.restore();
+      };
+      stroke(hs,'rgba(217,185,120,.40)',1,[3,3]);
+      stroke(vs,'rgba(255,238,196,.95)',1.55);
+    }
+
+    // —— 视图名
+    ctx.font='9px ui-monospace,Menlo,monospace';
+    ctx.fillStyle='rgba(122,160,214,.6)';
+    ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+    ctx.fillText(F.label, fr.cx-xr*s, fr.labY);
+  }
+}
+
 /* 三个视图的视线方向与视图平面坐标：uv 把世界点映到 (u,v)，u 向右、v 向下 */
 /* 纸面方向同样按国标：主视图 X 向左、俯视图 Y 向下、左视图 Y 向右，
    所以主视/俯视的 u 取 −x（u 恒为纸面右向）。dir 是视线方向，跟着取反。 */
@@ -2423,6 +2658,150 @@ function classifyPierce(){
   };
 }
 
+/* =========================================================
+   5b. 剖面图（相贯 · 纵向剖 y = 0）
+   ========================================================= */
+/* 剖切平面取 y = 0：过主体轴线、垂直于从体轴线。
+   平面上每一点判一次"是不是材料"：主体壁 ∪ 从体壁，再扣掉两边的内腔。
+   于是从体内孔穿过主体壁的位置自然空出一个缺口——那就是相贯线在剖面上的痕迹。
+   带符号量 f：<0 材料，>0 空。并取 min，差取 max(f, −f_空)，等值线 f = 0 就是剖面轮廓。 */
+function cutField(x,z){
+  const R1=PIPE_A.R, ri=PIPE_A.r, H=PIPE_A.H, L=pipe.L, R2=pipe.R, r2=pipe.r, z0=pipe.z0;
+  const az=Math.abs(z), ax=Math.abs(x);
+
+  const sWallMain = Math.max(az-H, ri-ax, ax-R1);              // 主体壁：r₁ ≤ |x| ≤ R₁，|z| ≤ H
+  const sBoreMain = hollowMain() ? Math.max(az-H, ax-ri) : 1;   // 主体内腔
+
+  let sWall, sBore=1;
+  if(pipe.type==='cylinder'){
+    const rho=Math.hypot(pipe.e, z-z0);                         // 到从体轴线的距离（平面内）
+    sWall=Math.max(ax-L, r2-rho, rho-R2);
+    sBore=hollowCross() ? Math.max(ax-L, rho-r2) : 1;
+  } else if(pipe.type==='sphere'){
+    sWall=Math.sqrt(x*x + pipe.e*pipe.e + (z-z0)*(z-z0)) - R2;
+  } else {
+    const rr=coneK()*(x+L);
+    const half=Math.sqrt(Math.max(0, rr*rr - pipe.e*pipe.e));    // 平面偏心后锥面在 z 上的半高
+    sWall=Math.max(ax-L, Math.abs(z-z0)-half);
+  }
+
+  let f=Math.min(sWallMain, sWall);        // 并集
+  f=Math.max(f, -sBoreMain, -sBore);       // 减去内腔
+  return f;
+}
+
+/* marching squares：把 f = 0 取成线段，不做串接，直接描边就够 */
+function isoLines(f,x0,x1,z0,z1,nx,nz){
+  const segs=[];
+  const dx=(x1-x0)/nx, dz=(z1-z0)/nz;
+  const g=[];
+  for(let i=0;i<=nx;i++){
+    const col=[];
+    for(let j=0;j<=nz;j++) col.push(f(x0+i*dx,z0+j*dz));
+    g.push(col);
+  }
+  const lerp=(a,b,va,vb)=> a+(b-a)*(va/(va-vb));
+  for(let i=0;i<nx;i++){
+    for(let j=0;j<nz;j++){
+      const v00=g[i][j], v10=g[i+1][j], v11=g[i+1][j+1], v01=g[i][j+1];
+      const idx=(v00<0?1:0)|(v10<0?2:0)|(v11<0?4:0)|(v01<0?8:0);
+      if(idx===0||idx===15) continue;
+      const xa=x0+i*dx, xb=xa+dx, za=z0+j*dz, zb=za+dz;
+      const eB=()=>[lerp(xa,xb,v00,v10),za];
+      const eR=()=>[xb,lerp(za,zb,v10,v11)];
+      const eT=()=>[lerp(xb,xa,v11,v01),zb];
+      const eL=()=>[xa,lerp(zb,za,v01,v00)];
+      switch(idx){
+        case 1: case 14: segs.push([eL(),eB()]); break;
+        case 2: case 13: segs.push([eB(),eR()]); break;
+        case 3: case 12: segs.push([eL(),eR()]); break;
+        case 4: case 11: segs.push([eR(),eT()]); break;
+        case 6: case 9:  segs.push([eB(),eT()]); break;
+        case 7: case 8:  segs.push([eL(),eT()]); break;
+        case 5: segs.push([eL(),eT()],[eB(),eR()]); break;
+        case 10:segs.push([eL(),eB()],[eR(),eT()]); break;
+      }
+    }
+  }
+  return segs;
+}
+
+/* 45° 剖面线：沿每条线采样材料判断，成段收尾。比求布尔多边形稳，
+   内腔、壁厚、缺口都能自动处理，不会在相交处漏一截。 */
+function hatchField(f,x0,x1,z0,z1,spacing){
+  const out=[];
+  const cx=(x0+x1)/2, cz=(z0+z1)/2;
+  const span=Math.hypot(x1-x0,z1-z0);
+  const dx=Math.SQRT1_2, dz=Math.SQRT1_2;      // 线方向
+  const nx=-Math.SQRT1_2, nz=Math.SQRT1_2;     // 法向
+  const n=Math.ceil(span/spacing);
+  const step=Math.max(0.004, spacing*0.1);
+  for(let k=-n;k<=n;k++){
+    const t=k*spacing;
+    const bx=cx+nx*t, bz=cz+nz*t;
+    let run=null;
+    for(let s=-span/2;s<=span/2;s+=step){
+      const x=bx+dx*s, z=bz+dz*s;
+      if(f(x,z)<0){ if(!run) run=[x,z]; }
+      else if(run){ out.push([run,[x-dx*step,z-dz*step]]); run=null; }
+    }
+    if(run) out.push([run,[bx+dx*span/2,bz+dz*span/2]]);
+  }
+  return out;
+}
+
+function drawCut(){
+  const el=document.getElementById('cutView');
+  if(!el) return;
+  const r=el.getBoundingClientRect();
+  if(r.width<20||r.height<20) return;
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  if(el.width!==Math.round(r.width*dpr)||el.height!==Math.round(r.height*dpr)){
+    el.width=Math.round(r.width*dpr); el.height=Math.round(r.height*dpr);
+  }
+  const ctx=el.getContext('2d');
+  const w=r.width, h=r.height;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+
+  const xr=Math.max(PIPE_A.R, pipe.L)+0.10;
+  const zr=Math.max(PIPE_A.H, Math.abs(pipe.z0)+pipe.R)+0.10;
+  const pad=13;
+  const s=Math.min((w-2*pad)/(2*xr),(h-2*pad)/(2*zr));
+  const mx=u=>w/2+u*s, my=v=>h/2-v*s;
+
+  // 材料：45° 剖面线（换到屏幕约 3 px 一格，缩小时不会糊成一片）
+  const segsH=hatchField(cutField,-xr,xr,-zr,zr,Math.max(0.055,3.2/s));
+  ctx.beginPath();
+  for(const [A,B] of segsH){ ctx.moveTo(mx(A[0]),my(A[1])); ctx.lineTo(mx(B[0]),my(B[1])); }
+  ctx.strokeStyle='rgba(217,185,120,.34)'; ctx.lineWidth=0.8; ctx.stroke();
+
+  // 剖面轮廓：粗实线
+  const segs=isoLines(cutField,-xr,xr,-zr,zr,240,240);
+  ctx.beginPath();
+  for(const [A,B] of segs){ ctx.moveTo(mx(A[0]),my(A[1])); ctx.lineTo(mx(B[0]),my(B[1])); }
+  ctx.strokeStyle='rgba(246,232,201,.92)'; ctx.lineWidth=1.35; ctx.lineJoin='round'; ctx.stroke();
+
+  // 两条轴线：点画线
+  ctx.save();
+  ctx.setLineDash([9,4,2,4]);
+  ctx.strokeStyle='rgba(122,160,214,.32)'; ctx.lineWidth=1;
+  ctx.beginPath();
+  ctx.moveTo(mx(0),my(-zr)); ctx.lineTo(mx(0),my(zr));
+  ctx.moveTo(mx(-xr),my(pipe.z0)); ctx.lineTo(mx(xr),my(pipe.z0));
+  ctx.stroke();
+  ctx.restore();
+
+  // 角标
+  ctx.font='9px ui-monospace,Menlo,monospace';
+  ctx.textBaseline='alphabetic';
+  ctx.textAlign='left'; ctx.fillStyle='rgba(122,160,214,.55)';
+  ctx.fillText('Y = 0 · 纵剖', pad, 13);
+  ctx.textAlign='right'; ctx.fillStyle='rgba(217,185,120,.55)';
+  const t2=pipe.R-(hollowCross()?pipe.r:0);
+  ctx.fillText(`t₁ ${(PIPE_A.R-PIPE_A.r).toFixed(2)} · t₂ ${t2.toFixed(2)}`, w-pad, 13);
+}
+
 function refreshPierce(){
   solvePierce();
   document.querySelectorAll('[data-pipe]').forEach(b=>{
@@ -2455,7 +2834,21 @@ function refreshPierce(){
   document.getElementById('shapeMeta').textContent =
     `主体 R₁ ${PIPE_A.R.toFixed(2)}${wall} · 从体 R₂ ${pipe.R.toFixed(2)}${wall2} · z₀ ${pipe.z0.toFixed(2)} · e ${pipe.e.toFixed(2)}`;
 
+  // 剖面图：注释随"谁空心"变，说明中间那个缺口是怎么来的
+  const noteEl=document.getElementById('cutNote');
+  const cutWrap=document.getElementById('cutWrap');
+  // 目前只做两圆柱：球 / 圆锥的剖面留到后面再补，先不摆一张不完整的图
+  if(cutWrap) cutWrap.classList.toggle('hidden-block', pipe.type!=='cylinder');
+  if(noteEl){
+    noteEl.textContent = hollowCross()
+      ? '剖切平面 y = 0：过主体轴线、垂直于从体轴线。斜线为材料，中间那个缺口是从体内孔穿过主体壁留下的——相贯线就是它的口。'
+      : hollowMain()
+        ? '剖切平面 y = 0：过主体轴线、垂直于从体轴线。斜线为材料。从体实心，穿过主体壁处不出缺口——孔被从体自己堵住了。'
+        : '剖切平面 y = 0：过主体轴线、垂直于从体轴线。两边都实心，剖面是两块的并集，相贯线只是表面上的缝，剖不出孔。';
+  }
+
   drawOrtho();
+  drawCut();
   markDirty();
 }
 
@@ -2784,6 +3177,20 @@ function render(){
     ctx.stroke();
   }
 
+  // —— 旋转点标记：平面绕它转，给个准星，不然看不出平面钉在哪
+  if(state.pivot!==0){
+    const Pv=pivotOf().p, q=proj(cam,Pv);
+    ctx.beginPath(); ctx.moveTo(q.x-9,q.y); ctx.lineTo(q.x+9,q.y);
+    ctx.moveTo(q.x,q.y-9); ctx.lineTo(q.x,q.y+9);
+    ctx.strokeStyle='rgba(217,185,120,.42)'; ctx.lineWidth=1; ctx.stroke();
+    ctx.beginPath(); ctx.arc(q.x,q.y,4.2,0,Math.PI*2);
+    ctx.fillStyle='rgba(9,16,28,.78)'; ctx.fill();
+    ctx.strokeStyle='rgba(248,235,205,.95)'; ctx.lineWidth=1.4; ctx.stroke();
+    ctx.font='9px ui-monospace,Menlo,monospace';
+    ctx.fillStyle='rgba(240,217,168,.9)'; ctx.textAlign='left';
+    ctx.fillText('P', q.x+8, q.y-8);
+  }
+
   drawAxis(ctx,cam);
   ctx.restore();
 }
@@ -2933,6 +3340,50 @@ function syncSliders(){
   document.getElementById('vOff').textContent=state.off.toFixed(2);
   document.getElementById('faces').value=state.faces;
   document.getElementById('faceVal').textContent=state.faces;
+  syncPivotUI();
+}
+
+/* ---------- 旋转点下拉 ---------- */
+function buildPivotUI(){
+  const sel=document.getElementById('pivotSel');
+  if(!sel) return;
+  const L=pivotList();
+  state.pivot=clamp(Math.round(state.pivot)||0,0,L.length-1);
+  sel.innerHTML=L.map((o,i)=>`<option value="${i}">${o.label}</option>`).join('');
+  sel.value=String(state.pivot);
+  syncPivotUI();
+}
+function syncPivotUI(){
+  const sel=document.getElementById('pivotSel');
+  if(!sel) return;
+  const L=pivotList();
+  const i=clamp(Math.round(state.pivot)||0,0,L.length-1);
+  if(sel.options.length!==L.length) buildPivotUI();
+  if(sel.value!==String(i)) sel.value=String(i);
+  const o=L[i], p=o.p;
+  document.getElementById('pivotName').innerHTML=`<i class="pivot-tag">${o.tag}</i>`;
+  document.getElementById('pivotVal').textContent=`P (${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)})`;
+  document.getElementById('pivotHint').textContent = i===0
+    ? '平面绕立体中心旋转。选一个顶点/锥顶，平面就会咬着那个点转，截面随倾角从一点长起来。'
+    : '平面绕该点旋转：θ、φ 只改姿态，h 是从它沿法向量量起的距离。h = 0 时平面恰好过该点，截面退化为一点。';
+}
+function setPivot(i){
+  const L=pivotList();
+  state.pivot=clamp(i,0,L.length-1);
+  if(state.pivot!==0){
+    // 平面正好过顶点时截面退化成一点。先按两个方向各试一版，取截面积小的那个：
+    // 凸体上"朝里挪"没有统一方向，只有比一比才知道哪边贴着这个顶点。
+    let best=null, bestA=Infinity;
+    for(const o of [-0.12,0.12]){
+      state.off=o;
+      const s=solveSection(solid, planeOf(state));
+      if(s.pts.length>2 && s.area<bestA){ bestA=s.area; best=o; }
+    }
+    state.off = best!==null ? best : 0;
+  } else state.off=0;
+  syncSliders();
+  refresh();
+  markDirty();
 }
 
 /* =========================================================
@@ -3031,6 +3482,7 @@ function switchMode(m){
   document.getElementById('planeWrap').classList.toggle('hidden-block', !sec);
   document.getElementById('pipePanel').classList.toggle('hidden-block', sec);
   document.getElementById('secViewWrap').classList.toggle('hidden-block', !sec);
+  document.getElementById('secOrthoWrap').classList.toggle('hidden-block', !sec);
   document.getElementById('secStoreWrap').classList.toggle('hidden-block', !sec);
   document.getElementById('pipeRight').classList.toggle('hidden-block', sec);
   document.getElementById('btnCompare').classList.toggle('hidden-block', !sec);
@@ -3048,6 +3500,9 @@ function switchMode(m){
 function setSolid(key, resetPlane){
   state.type=key;
   solid = buildSolid(key, state.faces);
+  invalidatePivots();
+  state.pivot=0;                     // 换立体后旋转点回到中心，避免序号错位
+  buildPivotUI();
   document.querySelectorAll('.solid-btn').forEach(b=>b.classList.toggle('on', b.dataset.solid===key));
 
   // 棱数滑杆只对棱柱 / 棱锥有意义，其余立体整块隐藏，不留灰掉的控件
@@ -3118,6 +3573,7 @@ function refresh(){
   else document.getElementById('footNote').textContent='截交线各顶点均为平面与立体棱的交点，按真实尺度计算周长与面积。';
 
   drawThumb();
+  drawOrthoSec();
   markDirty();
 }
 
@@ -3245,10 +3701,15 @@ document.querySelectorAll('#viewSeg button').forEach(b=>{
   });
 });
 
+document.getElementById('pivotSel').addEventListener('change',e=>setPivot(+e.target.value));
+
 document.getElementById('faces').addEventListener('input',e=>{
   state.faces=+e.target.value;
   document.getElementById('faceVal').textContent=state.faces;
   solid=buildSolid(state.type,state.faces);
+  invalidatePivots();
+  state.pivot=0;
+  buildPivotUI();
   refresh();
 });
 
@@ -3325,6 +3786,7 @@ document.getElementById('btnResetAll').onclick=()=>{
    ========================================================= */
 const sheet=document.getElementById('sheetCanvas');
 const sctx=sheet.getContext('2d');
+let sheetSeq=0;                    // 图号：每生成一张图 +1，删存档也不会重号
 
 function drawSheet(){
   const W=1700,H=1202, ctx=sctx;
@@ -3363,8 +3825,9 @@ function drawSheet(){
   /* —— 布局与比例 —— */
   const views=[
     // 纸面横向按国标：主视/俯视的横向是 −x（X 指向左），侧视横向是 +y（Y 指向右）
-    {label:'主视图', en:'FRONT VIEW', cx:W*0.345, cy:H*0.315, toV:[0,-1,0], map:p=>[-p[0],p[2]]},
-    {label:'侧视图', en:'SIDE VIEW',  cx:W*0.630, cy:H*0.315, toV:[-1,0,0], map:p=>[ p[1],p[2]]},
+    // toV 是"指向观察者"的方向，用来判棱线可见性：两个相邻面都背对它才是虚线
+    {label:'主视图', en:'FRONT VIEW', cx:W*0.345, cy:H*0.315, toV:[0,1,0],  map:p=>[-p[0],p[2]]},
+    {label:'侧视图', en:'SIDE VIEW',  cx:W*0.630, cy:H*0.315, toV:[1,0,0],  map:p=>[ p[1],p[2]]},
     {label:'俯视图', en:'TOP VIEW',   cx:W*0.345, cy:H*0.705, toV:[0,0,1],  map:p=>[-p[0],-p[1]]}
   ];
   for(const v of views){
@@ -3503,11 +3966,14 @@ function drawSheet(){
   ctx.fillStyle='rgba(44,44,38,.45)';
   ctx.fillText(BASE[state.type].en, tx+tw-16, ty+33);
 
+  const now=new Date();
+  const pad2=n=>String(n).padStart(2,'0');
+  const dateStr=`${now.getFullYear()}-${pad2(now.getMonth()+1)}-${pad2(now.getDate())}`;
   const cells=[
     ['立体 / SOLID', BASE[state.type].name],
     ['比例 / SCALE', '1 : 1'],
-    ['图号 / NO.', 'SL-'+String(saved.length+1).padStart(2,'0')],
-    ['日期 / DATE', '2026-10-22']
+    ['图号 / NO.', 'SL-'+pad2(++sheetSeq)],
+    ['日期 / DATE', dateStr]
   ];
   cells.forEach((c,i)=>{
     const col=i%2, row=Math.floor(i/2);
@@ -3586,8 +4052,8 @@ setSolid('cube', true);
 resize();
 new ResizeObserver(()=>{ resize(); drawThumb(); }).observe(document.getElementById('stage'));
 const rightPanel=document.querySelectorAll('.app > aside.panel')[1];
-if(rightPanel) new ResizeObserver(()=>{ drawOrtho(); }).observe(rightPanel.querySelector('.panel-scroll'));
-window.addEventListener('resize',()=>{ resize(); drawThumb(); drawOrtho(); });
+if(rightPanel) new ResizeObserver(()=>{ drawOrtho(); drawCut(); drawOrthoSec(); }).observe(rightPanel.querySelector('.panel-scroll'));
+window.addEventListener('resize',()=>{ resize(); drawThumb(); drawOrtho(); drawCut(); drawOrthoSec(); });
 renderSaved();
 requestAnimationFrame(loop);
 </script>
