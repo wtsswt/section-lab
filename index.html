@@ -946,7 +946,8 @@ function buildSolid(key, faceN){
   const nFace = clamp(Math.round(faceN||6), 3, 16);
 
   if(key==='sphere'){
-    const R=1.42, LA=9, LO=18, rings=[], v=[];
+    // 球面细分要够密：轮廓是逐段直线连出来的，纬向 18 段时一眼看不出是圆（像个多面体）
+    const R=1.42, LA=20, LO=44, rings=[], v=[];
     v.push([0,0,R]);            // 0 north
     for(let i=1;i<LA;i++){
       const th = Math.PI*i/LA;
@@ -1719,6 +1720,10 @@ function collectPipeFeatures(){
    这点偏角就足以把它判成不可见，整条金色线会缩成两个点。
    相切情形按可见处理，和右下三视图卡片用同一条判据。
    曲线长在内壁上时法向朝轴线（主体内壁 mIn、从体内孔 cIn），只有能看进筒口才可见。 */
+/* 相贯线上一点是否看得见：按"这张面朝不朝眼睛"判。
+   3D 里主体画成半透明，图的就是让内壁的相贯线也能看见；这里若按真实遮挡判，
+   从体整段都埋在主体壁里，会全部退成虚线，反而什么也看不出来。
+   虚实线按国标画的是右下角的三视图，那里才按真实遮挡判。 */
 function pipeVisible(p, cam, c){
   const v = cam.ortho ? V.mul(cam.f,-1) : V.sub(cam.eye,p);
   const sgn = c.mIn ? -1 : 1;
@@ -1748,7 +1753,21 @@ function insideB(p){
   if(Math.abs(p[0])>=pipe.L) return false;
   const dy=p[1]-pipe.e, dz=p[2]-pipe.z0;
   if(pipe.type==='cone') return Math.hypot(dy,dz) < coneK()*(p[0]+pipe.L);
-  return dy*dy+dz*dz < pipe.R*pipe.R;
+  const rho2=dy*dy+dz*dz;
+  if(hollowCross() && rho2 < pipe.r*pipe.r) return false;   // 从体内孔是空的，视线能穿过去
+  return rho2 < pipe.R*pipe.R;
+}
+
+/* 视线从 p 沿"指向观察者"的方向走，路上碰到某个立体的材料就算被挡住。
+   和 insideSolid 的区别：insideSolid 只回答"这个点在不在体内"，
+   回答不了"对方的壁挡在这个点前面"——从体从主体内孔里穿过去时，
+   点落在内腔里（不在材料里），但主体的前壁明明挡着它，以前就判成了可见。 */
+function pathBlocked(p, key, eye){
+  const step=0.025;
+  for(let t=0.05;t<5;t+=step){
+    if(insideSolid([p[0]+eye[0]*t, p[1]+eye[1]*t, p[2]+eye[2]*t], key)) return true;
+  }
+  return false;
 }
 
 const TINT_A={front:'rgba(74,114,180,.30)', back:'rgba(40,66,110,.13)', rim:'rgba(150,184,230,.62)'};
@@ -2122,12 +2141,12 @@ function orthoShape(view){
     }else if(view==='top'){
       B = {poly:circlePoly(0,-e,R2), inside:(u,v)=>u*u+(v+e)*(v+e)<=R2*R2+1e-9};
     }else{
-      B = {poly:circlePoly(e,-z0,R2), inside:(u,v)=>(u-e)*(u-e)+(v+z0)*(v+z0)<=R2*R2+1e-9};
+      B = {poly:circlePoly(-e,-z0,R2), inside:(u,v)=>(u+e)*(u+e)+(v+z0)*(v+z0)<=R2*R2+1e-9};
     }
   }else if(pipe.type==='cone'){
     // 圆锥：主视 / 俯视是三角形（底边在 u = −L，锥顶在 u = +L），左视沿轴看是底圆
     if(view==='left'){
-      B = {poly:circlePoly(e,-z0,R2,96), inside:(u,v)=>(u-e)*(u-e)+(v+z0)*(v+z0)<=R2*R2+1e-9};
+      B = {poly:circlePoly(-e,-z0,R2,96), inside:(u,v)=>(u+e)*(u+e)+(v+z0)*(v+z0)<=R2*R2+1e-9};
     }else{
       const cv = view==='front' ? -z0 : -e;
       const half = u => R2*(L-u)/(2*L);
@@ -2140,48 +2159,39 @@ function orthoShape(view){
     }else if(view==='top'){
       B = {poly:rectPoly(-L,L,-e-R2,-e+R2), inside:(u,v)=>Math.abs(u)<=L+1e-9&&Math.abs(v+e)<=R2+1e-9};
     }else{
-      B = {poly:circlePoly(e,-z0,R2), inside:(u,v)=>(u-e)*(u-e)+(v+z0)*(v+z0)<=R2*R2+1e-9};
+      B = {poly:circlePoly(-e,-z0,R2), inside:(u,v)=>(u+e)*(u+e)+(v+z0)*(v+z0)<=R2*R2+1e-9};
       // 左视正对从体的筒口：内孔那一圈是可见棱线，不是虚线
-      if(hollowCross()) B.bore = circlePoly(e,-z0,Math.min(pipe.r,R2),96);
+      if(hollowCross()) B.bore = circlePoly(-e,-z0,Math.min(pipe.r,R2),96);
     }
   }
   return {A,B};
 }
 
-/* 相贯线在正交视图里是否可见：两块表面都必须朝向观察者（与透视版同一判据） */
-function curveVisibleAt(p, d, c){
-  const nA=[p[0],p[1],0], ln=Math.hypot(nA[0],nA[1])||1;
-  const sgn=c.mIn?-1:1;
-  if(sgn*(-d[0]*nA[0]-d[1]*nA[1]-d[2]*nA[2])/ln < -1e-7) return false;
-  const nB=crossNormal(p, c.cIn, c.Rc);
-  return -(d[0]*nB[0]+d[1]*nB[1]+d[2]*nB[2]) >= -1e-7;
-}
-
 /* 轮廓上一点被另一立体挡住？沿视线反方向行进，看是否与该立体表面相交。
    注意轮廓所在的 3D 点取在"过立体中心、垂直于视线"的那个截面上（顶视取上沿）。 */
 function surfPoint3(view, which, u, v){
-  // 纸面 u 是"向右"，国标下主视/俯视右向是 −x，所以这两处 x 取 −u
+  // 与 ORTHO_FRAMES.uv 严格互逆：主视/俯视 u = +x，左视 u = −y
   if(which==='A'){
-    if(view==='front') return [-u, 0, -v];
-    if(view==='left')  return [0, u, -v];
-    return [-u, -v, PIPE_A.H];
+    if(view==='front') return [u, 0, -v];
+    if(view==='left')  return [0, -u, -v];
+    return [u, -v, PIPE_A.H];
   }
   if(pipe.type==='sphere'){
-    if(view==='front') return [-u, pipe.e, -v];
-    if(view==='left')  return [0, u, -v];
-    return [-u, -v, pipe.z0];
+    if(view==='front') return [u, pipe.e, -v];
+    if(view==='left')  return [0, -u, -v];
+    return [u, -v, pipe.z0];
   }
   if(pipe.type==='cone'){
-    if(view==='front') return [-u, pipe.e, -v];          // 轮廓落在过轴线的水平面上
-    if(view==='top')   return [-u, -v, pipe.z0];
+    if(view==='front') return [u, pipe.e, -v];          // 轮廓落在过轴线的水平面上
+    if(view==='top')   return [u, -v, pipe.z0];
     // 沿轴看：轮廓是底圆，锥面上与该 (y,z) 对应的点在 x = ρ/k − L
-    const rho=Math.hypot(u-pipe.e, -v-pipe.z0);
+    const rho=Math.hypot(-u-pipe.e, -v-pipe.z0);
     const k=coneK()||1e-6;
-    return [Math.max(-pipe.L, Math.min(pipe.L, rho/k-pipe.L)), u, -v];
+    return [Math.max(-pipe.L, Math.min(pipe.L, rho/k-pipe.L)), -u, -v];
   }
-  if(view==='front') return [-u, pipe.e, -v];
-  if(view==='top')   return [-u, -v, pipe.z0];
-  return [-pipe.L, u, -v];
+  if(view==='front') return [u, pipe.e, -v];
+  if(view==='top')   return [u, -v, pipe.z0];
+  return [-pipe.L, -u, -v];
 }
 
 /* p 是否落在立体内部。正交投影下，轮廓上一点被挡住 ⇔ 它落在另一个立体的内部
@@ -2320,7 +2330,7 @@ function drawOrthoSec(){
   for(const fr of frames){
     const F=ORTHO_FRAMES[fr.key];
     const M=p=>{ const [u,v]=F.uv(p); return {x:fr.cx+u*s, y:fr.cy+v*s}; };
-    const toEye=[-F.dir[0],-F.dir[1],-F.dir[2]];
+    const toEye=F.eye;   // 指向观察者
 
     // —— 立体轮廓
     const vis=[], hid=[];
@@ -2381,13 +2391,16 @@ function drawOrthoSec(){
   }
 }
 
-/* 三个视图的视线方向与视图平面坐标：uv 把世界点映到 (u,v)，u 向右、v 向下 */
-/* 纸面方向同样按国标：主视图 X 向左、俯视图 Y 向下、左视图 Y 向右，
-   所以主视/俯视的 u 取 −x（u 恒为纸面右向）。dir 是视线方向，跟着取反。 */
+/* 三个视图的视图平面坐标与观察方向：uv 把世界点映到 (u,v)，u 向右、v 向下；
+   eye 是"从物体指向观察者"的单位向量。
+   按第一角、国标摆位：主视从前看（纸面右 = +x），左视从左看、配在主视右边
+   （靠近主视的一边是物体的后面，所以纸面右 = −y），俯视从上往下看、配在主视下方
+   （靠近主视的一边也是后面，所以纸面上 = +y，即 v = −y）。
+   三者的 u 方向要对得上：长对正（主视 u 与俯视 u 同号）、宽相等（俯视 v 与左视 u 同号）。 */
 const ORTHO_FRAMES={
-  front:{label:'主视', en:'FRONT', dir:[0,-1,0], uv:p=>[-p[0],-p[2]]},
-  left: {label:'左视', en:'LEFT',  dir:[-1,0,0], uv:p=>[ p[1],-p[2]]},
-  top:  {label:'俯视', en:'TOP',   dir:[0,0,1],  uv:p=>[-p[0],-p[1]]}
+  front:{label:'主视', en:'FRONT', eye:[0,-1,0], uv:p=>[ p[0],-p[2]]},
+  left: {label:'左视', en:'LEFT',  eye:[-1,0,0], uv:p=>[-p[1],-p[2]]},
+  top:  {label:'俯视', en:'TOP',   eye:[0,0,1],  uv:p=>[ p[0],-p[1]]}
 };
 
 /* 画一个正交视图：投影面填充 + 轮廓断线 + 相贯线投影。
@@ -2406,31 +2419,44 @@ function paintOrthoView(ctx, key, M, sc){
   ctx.fillStyle='rgba(104,140,196,.075)';
   ctx.fill();
 
-  // 轮廓：被另一个立体表面挡住的段落直接断开——相贯后该处已无棱线，画虚线反而是错的
-  const outline=(poly,other,color)=>{
-    const pts=[];
-    for(let i=0;i<poly.length;i++){
-      const a=poly[i], b=poly[(i+1)%poly.length];
+  /* 轮廓分两种"看不见"，以前混成了一种：
+     ① 落进另一个立体的材料里 —— 并集里这里已经没有棱线，整段不画；
+     ② 被另一个立体的壁挡在前面 —— 棱线还在，按国标画虚线。
+     以前只管 ①，而且 ① 的判据是"点是否在对方体内"，看不穿对方的前壁，
+     于是从体在主视图中穿过主体的那一段转向轮廓线一直是实线，虚实全错。 */
+  const strokeRun=(pts,color,dash,width)=>{
+    if(pts.length<2) return;
+    ctx.save();
+    if(dash) ctx.setLineDash(dash);
+    ctx.strokeStyle=color; ctx.lineWidth=width; ctx.lineJoin='round';
+    ctx.beginPath();
+    for(let i=0;i<pts.length;i++){ const q=pts[i]; i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y); }
+    ctx.stroke();
+    ctx.restore();
+  };
+  const outline=(poly,other,color,colorHid)=>{
+    const N=poly.length, runs=[];
+    for(let i=0;i<N;i++){
+      const a=poly[i], b=poly[(i+1)%N];
       const n=Math.max(1,Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])*sc/3.2));
       for(let k=0;k<n;k++){
         const t=k/n, u=a[0]+(b[0]-a[0])*t, v=a[1]+(b[1]-a[1])*t;
-        pts.push({u,v,hid:occludedAt(u,v,key,other)});
+        const p3=surfPoint3(key, other==='B'?'A':'B', u, v);
+        if(insideSolid(p3,other)){ runs.push(null); continue; }          // ① 没有棱线
+        const q=M(u,v), hide=pathBlocked(p3,other,fr.eye);               // ② 被挡 → 虚线
+        const last=runs[runs.length-1];
+        if(last && last.hide===hide) last.pts.push(q);
+        else runs.push({hide, pts:[q]});
       }
     }
-    let i=0;
-    while(i<pts.length-1){
-      if(pts[i].hid){ i++; continue; }
-      let j=i;
-      while(j+1<pts.length-1 && !pts[j+1].hid) j++;
-      ctx.beginPath();
-      for(let k=i;k<=j+1;k++){ const q=M(pts[k].u,pts[k].v); k===i?ctx.moveTo(q.x,q.y):ctx.lineTo(q.x,q.y); }
-      ctx.strokeStyle=color; ctx.lineWidth=1.3;
-      ctx.stroke();
-      i=j+1;
+    for(const r of runs){
+      if(!r) continue;
+      if(r.hide) strokeRun(r.pts,colorHid,[3.2,3.4],1);
+      else strokeRun(r.pts,color,null,1.3);
     }
   };
-  outline(A.poly,'B','rgba(150,184,230,.66)');
-  outline(B.poly,'A','rgba(210,180,126,.58)');
+  outline(A.poly,'B','rgba(150,184,230,.66)','rgba(150,184,230,.34)');
+  outline(B.poly,'A','rgba(210,180,126,.58)','rgba(210,180,126,.32)');
 
   // 孔口：正对筒口时是看得见的棱线（实线），侧看时按国标画虚线
   if(A.bore){
@@ -2477,7 +2503,7 @@ function paintOrthoView(ctx, key, M, sc){
       ctx.beginPath();
       for(let i=0;i<=64;i++){
         const x=-pipe.L+2*pipe.L*i/64;
-        const q=M(-x, v);
+        const q=M(x, v);
         i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y);
       }
       ctx.stroke();
@@ -2488,7 +2514,13 @@ function paintOrthoView(ctx, key, M, sc){
   // 相贯线的投影：先画不可见段（虚线），再画可见段，避免两半重合时被覆盖
   const segs={vis:[],hid:[]};
   for(const c of pipeCurves){
-    const P=c.pts.map(p=>{ const [u,v]=fr.uv(p); const q=M(u,v); q.vis=curveVisibleAt(p,fr.dir,c); return q; });
+    const P=c.pts.map(p=>{
+      const [u,v]=fr.uv(p); const q=M(u,v);
+      // 两张曲面都得朝向观察者。曲率凹进去的内孔不能再用"法向朝前"判，
+      // 直接看视线路上有没有材料挡着，内外壁一视同仁。
+      q.vis = !pathBlocked(p,'A',fr.eye) && !pathBlocked(p,'B',fr.eye);
+      return q;
+    });
     if(P.length<2) continue;
     let i=0;
     while(i<P.length-1){
@@ -2662,32 +2694,33 @@ function classifyPierce(){
    5b. 剖面图（相贯 · 纵向剖 y = 0）
    ========================================================= */
 /* 剖切平面取 y = 0：过主体轴线、垂直于从体轴线。
-   平面上每一点判一次"是不是材料"：主体壁 ∪ 从体壁，再扣掉两边的内腔。
-   于是从体内孔穿过主体壁的位置自然空出一个缺口——那就是相贯线在剖面上的痕迹。
-   带符号量 f：<0 材料，>0 空。并取 min，差取 max(f, −f_空)，等值线 f = 0 就是剖面轮廓。 */
+   截面材料 = （主体 − 主体内孔）∪（从体 − 从体内孔），也就是两个实体各自的布尔并。
+   以前写成「先把两个立体并起来、再减去两边内孔」，顺序错了：从体是实心时，
+   主体内孔会把从体横穿的那一段也挖掉，剖面中间出现一条本不该有的通到底的空槽，
+   和 3D 里那根实心圆柱对不上。改成各减各的再取并，实心从体自然把内孔填满。
+   带符号量 f：<0 材料，>0 空。并取 min，等值线 f = 0 就是剖面轮廓。 */
 function cutField(x,z){
   const R1=PIPE_A.R, ri=PIPE_A.r, H=PIPE_A.H, L=pipe.L, R2=pipe.R, r2=pipe.r, z0=pipe.z0;
   const az=Math.abs(z), ax=Math.abs(x);
 
-  const sWallMain = Math.max(az-H, ri-ax, ax-R1);              // 主体壁：r₁ ≤ |x| ≤ R₁，|z| ≤ H
-  const sBoreMain = hollowMain() ? Math.max(az-H, ax-ri) : 1;   // 主体内腔
+  // 主体：r₁ ≤ |x| ≤ R₁ 的环壁，|z| ≤ H
+  let fMain=Math.max(az-H, ax-R1);
+  if(hollowMain()) fMain=Math.max(fMain, ri-ax);          // 内孔，只挖主体自己
 
-  let sWall, sBore=1;
+  let fCross;
   if(pipe.type==='cylinder'){
-    const rho=Math.hypot(pipe.e, z-z0);                         // 到从体轴线的距离（平面内）
-    sWall=Math.max(ax-L, r2-rho, rho-R2);
-    sBore=hollowCross() ? Math.max(ax-L, rho-r2) : 1;
+    const rho=Math.hypot(pipe.e, z-z0);                   // 平面内到从体轴线的距离
+    fCross=Math.max(ax-L, rho-R2);                        // 从体外壁
+    if(hollowCross()) fCross=Math.max(fCross, r2-rho);    // 内孔，只挖从体自己
   } else if(pipe.type==='sphere'){
-    sWall=Math.sqrt(x*x + pipe.e*pipe.e + (z-z0)*(z-z0)) - R2;
+    fCross=Math.hypot(x, pipe.e, z-z0) - R2;
   } else {
     const rr=coneK()*(x+L);
     const half=Math.sqrt(Math.max(0, rr*rr - pipe.e*pipe.e));    // 平面偏心后锥面在 z 上的半高
-    sWall=Math.max(ax-L, Math.abs(z-z0)-half);
+    fCross=Math.max(ax-L, Math.abs(z-z0)-half);
   }
 
-  let f=Math.min(sWallMain, sWall);        // 并集
-  f=Math.max(f, -sBoreMain, -sBore);       // 减去内腔
-  return f;
+  return Math.min(fMain, fCross);                          // 实体并集
 }
 
 /* marching squares：把 f = 0 取成线段，不做串接，直接描边就够 */
@@ -3112,9 +3145,10 @@ function render(){
       const sil = e.f.length>1 && facing[e.f[0]] !== facing[e.f[1]];
       let alpha;
       if(solid.smooth){
-        // 圆柱 / 圆锥按曲面处理：只留轮廓线与锐边，内部细分线不再画出
-        const grid = (solid.key==='sphere') ? 0.07 : 0;
-        alpha = sil ? 0.42 : (e.sharp ? 0.2 : grid);
+        // 回转面只留轮廓线与锐边。球没有真正的棱：纬圈相邻面的夹角正好卡在 9° 阈值上，
+        // 会被当成"锐边"露出一圈圈纬线，所以球的阈值放高，只画轮廓
+        const sharpLim = solid.key==='sphere' ? 25 : 9;
+        alpha = sil ? 0.42 : (e.angle>sharpLim ? 0.2 : 0);
       }
       else alpha = vis ? 0.62 : 0.2;
       if(alpha<=0) continue;
