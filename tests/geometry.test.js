@@ -8,7 +8,7 @@ const vm = require('node:vm');
 
 // 以浏览器中的顺序加载无 DOM 依赖的脚本，不复制求解代码。
 const context = vm.createContext({});
-for (const name of ['geometry', 'sections', 'intersections']) {
+for (const name of ['geometry', 'sections', 'intersections', 'visibility']) {
   const file = path.join(__dirname, '../js', name + '.js');
   vm.runInContext(fs.readFileSync(file, 'utf8'), context, {filename: file});
 }
@@ -115,6 +115,116 @@ test('相贯线采样点同时在两实体的有限表面上，包括端面相�
             type==='cone'?R*(x+1.55)/3.1:piece.Rc);
         }
       }
+    }
+  }
+});
+
+// 方向均指向观察者。每个用例重建两实体，避免共享上一组的孔径与偏距。
+const front=[0,1,0], top=[0,0,1], left=[1,0,0];
+function projectPipes(options={}, bore=.52) {
+  const {pipe,PIPE_A,PIPE_DEFAULTS}=vm.runInContext('({pipe,PIPE_A,PIPE_DEFAULTS})',context);
+  Object.assign(pipe,PIPE_DEFAULTS,options);
+  PIPE_A.r=bore;
+  context.solvePierce();
+  return context.projectionRuns;
+}
+
+test('双空心管主视：只在交叉区外画孔壁直虚线，区内保留真实交线', () => {
+  const project=projectPipes({R:.60,r:.37});
+  const {visible,hidden,hiddenEdges}=project(front);
+  assert.equal(hiddenEdges.length,8);
+  for(const {owner,pts} of hiddenEdges){
+    for(const [x,,z] of pts){
+      if(owner==='A'){
+        near(Math.abs(x),.52);
+        assert.ok(Math.abs(z)>=.60-1e-6);
+      }else{
+        near(Math.abs(z),.37);
+        assert.ok(Math.abs(x)>=1-1e-6);
+      }
+    }
+  }
+  // 用两圆方程独立确定主视图每种壁面组合经过的点。
+  for(const [rho,r] of [[1,.60],[1,.37],[.52,.60],[.52,.37]]){
+    const runs=rho===1 && r===.60 ? visible : hidden;
+    for(const sign of [-1,1]){
+      assert.ok(runs.some(({pts})=>pts.some(([x,y,z])=>
+        Math.abs(x-sign*rho)<1e-6 && Math.abs(y)<1e-6 && Math.abs(z-r)<1e-6)));
+    }
+  }
+  for(const {pts} of visible) for(const [x,y,z] of pts){
+    near(Math.hypot(x,y),1);
+    near(Math.hypot(y,z),.60);
+    assert.ok(y>=-1e-8);
+  }
+  const plain=project(front,false);
+  assert.equal(plain.hiddenEdges.length+plain.visibleEdges.length,0);
+  assert.equal(plain.hidden.length,hidden.length);
+});
+
+test('俯视与左视：正对管口只描一次圆，孔内没有穿孔直虚线', () => {
+  const project=projectPipes({R:.60,r:.37});
+  for(const [dir,owner,radii,radial] of [
+    [top,'A',[1,.52],([x,y])=>Math.hypot(x,y)],
+    [left,'B',[.60,.37],([,y,z])=>Math.hypot(y,z)]
+  ]){
+    const runs=project(dir);
+    assert.equal(runs.visible.length+runs.hidden.length,0);
+    const rings=runs.visibleEdges.filter(r=>r.owner===owner);
+    assert.equal(rings.length,2);
+    for(const r of radii){
+      assert.ok(rings.some(({pts})=>pts.every(p=>Math.abs(radial(p)-r)<1e-7)));
+    }
+    assert.equal(runs.hiddenEdges.length,4);
+    for(const {pts} of runs.hiddenEdges) for(const p of pts) assert.ok(radial(p)>=radii[0]-1e-6);
+  }
+  // 沿孔轴看时，穿过孔腔的射线和穿过材料的射线必须区别对待。
+  assert.equal(context.rayBlocked([0,0,.9],top),false);
+  assert.equal(context.rayBlocked([.7,0,.9],top),true);
+  assert.equal(context.rayBlocked([1.1,0,0],left),false);
+  assert.equal(context.rayBlocked([1.1,0,.5],left),true);
+});
+
+test('偏交、实心与等径正交：偏交保留远侧，重合的投影只描一次', () => {
+  const offset=projectPipes({R:.62,e:.1},0)(front);
+  assert.ok(offset.hidden.some(run=>run.pts.some(p=>p[1]<0)));
+  assert.ok(offset.visible.some(run=>run.pts.some(p=>p[1]>.1)));
+  assert.equal(offset.hiddenEdges.length,0);
+  const equal=projectPipes({R:1},0)(front);
+  assert.equal(equal.hidden.length,0);
+  assert.equal(equal.visible.length,2);
+  for(const {pts} of equal.visible) for(const [x,,z] of pts) near(Math.abs(x),Math.abs(z));
+});
+
+test('端面截断：圆边完整，保留可见弦，隐藏端面不额外画直虚线', () => {
+  const project=projectPipes({R:1.2,r:.9,e:.15,z0:.85});
+  const plan=project(top);
+  const arcs=[...plan.visibleEdges,...plan.hiddenEdges].filter(run=>run.owner==='A');
+  let length=0;
+  for(const {pts} of arcs) for(let i=1;i<pts.length;i++){
+    length+=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);
+  }
+  assert.ok(Math.abs(length-2*Math.PI*1.52)<.001);
+  assert.ok(plan.visible.some(({pts})=>pts.every(p=>Math.abs(p[2]-1.55)<1e-7)));
+  assert.equal(plan.hidden.length,0);
+  for(const dir of [front,left]){
+    const view=project(dir);
+    for(const {pts} of [...view.hidden,...view.hiddenEdges]){
+      assert.ok(!pts.every(p=>Math.abs(p[2]-1.55)<1e-7));
+    }
+  }
+});
+
+test('同轴球：主、左视的内壁交圆各投影一次，等径相切只留一条直径', () => {
+  for(const [R,bore,radius,group,count] of [[1.25,.52,.52,'hidden',2],[1,0,1,'visible',1]]){
+    const project=projectPipes({type:'sphere',R},bore);
+    for(const dir of [front,left]){
+      const axis=dir===front?0:1;
+      let length=0;
+      for(const {pts} of project(dir)[group]){
+        for(let i=1;i<pts.length;i++) length+=Math.abs(pts[i][axis]-pts[i-1][axis]);
+      }
+      near(length,2*radius*count);
     }
   }
 });

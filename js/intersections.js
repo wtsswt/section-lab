@@ -20,21 +20,6 @@ function coneK(){ return pipe.R/(2*pipe.L); }
 let pipeCurves = [];                                     // [{pts, closed}]
 let pipeFeat   = [];                                     // [{p, label}]
 
-/* 从体表面外法向。cIn=true 指圆柱的内孔壁：法向朝轴线，指向筒内的空腔。 */
-function crossNormal(p, cIn, Rc){
-  if(pipe.type==='sphere'){
-    return V.norm([p[0], p[1]-pipe.e, p[2]-pipe.z0]);
-  }
-  const dy=p[1]-pipe.e, dz=p[2]-pipe.z0, r=Math.hypot(dy,dz)||1;
-  const sg = cIn ? -1 : 1;
-  if(pipe.type==='cone'){
-    // 锥面 F = ρ − k(x+L)：∇F = (−k, cos u, sin u)
-    const k=((Rc===undefined)?pipe.R:Rc)/(2*pipe.L);
-    return V.norm([-sg*k, sg*dy/r, sg*dz/r]);
-  }
-  return [0, sg*dy/r, sg*dz/r];
-}
-
 // 在主体柱壁上以极角 t 取点。q(t) 是从体表面到轴线高度的距离平方。
 // 每个单调区间只需查找 q=0 与 q=(±H−z₀)² 的分界，避免网格在相切处断链。
 function bisect(f, a, b){
@@ -218,16 +203,6 @@ function solvePierce(){
       pipeFeat.push(best);
     }
   }
-}
-
-function pipeVisible(p,cam,c){
-  const v=cam.ortho ? V.mul(cam.f,-1) : V.sub(cam.eye,p);
-  return surfacesFace(p,v,c);
-}
-
-function surfacesFace(p,toEye,c){
-  const normal=c.cap ? [0,0,c.cap] : V.mul([p[0],p[1],0],c.mIn?-1:1);
-  return V.dot(normal,toEye)>=-EPS && V.dot(crossNormal(p,c.cIn,c.Rc),toEye)>=-EPS;
 }
 
 function classifyPierce(){

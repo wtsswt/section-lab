@@ -85,9 +85,13 @@ def exercise(page):
     assert '<' not in label('pcRule')
     slider('pipeR', 1.55)
     slider('pipeInner', 1.49)
-    assert js("""()=>{const b=tubeBundle(makeCam(300,300,true),[0,0,0],[1,0,0],
-      pipe.R,pipe.L,56,24,TINT_B,null,pipe.r);
-      return b.rings[1].rad===1.49 && pipeCurves.some(c=>c.cIn && c.Rc===1.49)}""")
+    # 沿从体轴线看，渲染网格内缘到中心的投影距离应等于实际内孔半径。
+    assert js("""()=>{
+      const cam={eye:[5,0,0],f:[-1,0,0],r:[0,1,0],u:[0,0,1],ortho:true,cx:0,cy:0,focal:1};
+      const mesh=tubeBundle(cam,[0,0,0],[1,0,0],pipe.R,pipe.L,56,24,null,pipe.r);
+      const radii=mesh.flatMap(face=>face.pts.map(p=>Math.hypot(p.x,p.y)));
+      return Math.abs(Math.min(...radii)-1.49)<1e-7 && pipeCurves.some(c=>c.cIn && c.Rc===1.49);
+    }""")
     assert js("""()=>{render();const before=view.toDataURL();
       document.querySelector('[data-toggle=edges]').click();render();
       return !state.showEdges && before!==view.toDataURL()}""")
@@ -106,8 +110,59 @@ def exercise(page):
     assert js("""()=>{const cam=makeCam(500,500,true),pt=[.1,.4,.3];
         const q=proj(cam,pt),frame=ORTHO_FRAMES.top,[u,v]=frame.uv(pt);
         return V.len(V.sub(cam.f,frame.dir))<1e-6 && Math.abs(q.x-cam.cx-u*cam.focal)<1e-6
-          && Math.abs(q.y-cam.cy-v*cam.focal)<1e-6 && orthoShape('top').B.poly[0][1]===pipe.e}""")
+          && Math.abs(q.y-cam.cy-v*cam.focal)<1e-6 && projectionRuns([0,0,1]).visibleEdges.some(({owner,pts})=>
+            owner==='B' && pts.some(p=>Math.abs(frame.uv(p)[1]-(pipe.e+pipe.R))<1e-6))}""")
     print('06/08/11/15/18/19/21 相贯模式和俯视投影通过')
+
+    click('[data-pipe=cylinder]')
+    slider('pipeR', .60)
+    slider('pipeInner', .37)
+    slider('pipeE', 0)
+    assert label('pcBranches') == '8'
+    for preset in ('left','top','front'):
+        click('[data-cam='+preset+']')
+        page.wait_for_function('!camFly')
+        assert js("""key=>{
+          const cam=makeCam(500,500,true), frame=ORTHO_FRAMES[key];
+          const p=[.3,-.4,.25], q=proj(cam,p), [u,v]=frame.uv(p);
+          return V.len(V.sub(cam.f,frame.dir))<1e-6 &&
+            Math.abs(q.x-cam.cx-u*cam.focal)<1e-6 && Math.abs(q.y-cam.cy-v*cam.focal)<1e-6;
+        }""", preset)
+
+    # 画布实际像素须包含当前主题的实线色和虚线色。热切换时保持弹窗打开。
+    for width,height in [(1440,900),(390,844)]:
+        page.set_viewport_size(dict(width=width,height=height))
+        click('#pipeRight .expand')
+        for scheme in ('dark','light'):
+            previous = js('palette.hidden')
+            page.emulate_media(color_scheme=scheme)
+            page.wait_for_function("""previous=>{
+              if(palette.hidden===previous) return false;
+              const colors=[palette.hidden,palette.cut].map(c=>parseInt(c.slice(1),16));
+              return [view,ortho,projectionLarge].every(canvas=>{
+                const {width:w,height:h}=canvas;
+                const data=canvas.getContext('2d').getImageData(0,0,w,h).data;
+                const counts=[0,0];
+                for(let i=0;i<data.length;i+=4){
+                  const rgb=(data[i]<<16)+(data[i+1]<<8)+data[i+2];
+                  if(rgb===colors[0]) counts[0]++;
+                  if(rgb===colors[1]) counts[1]++;
+                  if(counts[0]>5 && counts[1]>5) return true;
+                }
+                return false;
+              });
+            }""",arg=previous)
+            assert js("palette.hidden===getComputedStyle(document.documentElement).getPropertyValue('--hidden').trim()")
+        assert js("projectionDialog.scrollWidth===projectionDialog.clientWidth")
+        original=js('projectionLarge.width')
+        click('#zoomProjection')
+        page.wait_for_function('w=>projectionLarge.width>=w*1.95',arg=original)
+        assert js("projectionLarge.parentElement.scrollWidth>projectionLarge.parentElement.clientWidth")
+        click('#zoomProjection')
+        page.wait_for_function('w=>projectionLarge.width===w',arg=original)
+        page.keyboard.press('Escape')
+        assert not js('projectionDialog.open')
+    print('双空心管视角、画布配色热切换及三视图缩放通过')
 
     for width, height in [(390,844), (844,390), (768,1024), (1440,900)]:
         page.set_viewport_size(dict(width=width, height=height))
@@ -123,7 +178,7 @@ if __name__ == '__main__':
     url = sys.argv[1] if len(sys.argv)>1 else (Path(__file__).resolve().parents[1]/'index.html').as_uri()
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        page = browser.new_page(viewport=dict(width=1440,height=900),accept_downloads=False)
+        page = browser.new_page(color_scheme='light',viewport=dict(width=1440,height=900),accept_downloads=False)
         page.set_default_timeout(5000)
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))

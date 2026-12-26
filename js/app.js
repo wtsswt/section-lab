@@ -135,7 +135,6 @@ function buildUI(){
   const fill=(box,keys)=>{
     box.innerHTML = keys.map(k=>`
       <button class="solid-btn${state.type===k?' on':''}" data-solid="${k}">
-        ${k==='cube'?'<span class="badge-rec">推荐</span>':''}
         <svg viewBox="0 0 24 24">${ICONS[k]}</svg>
         <i>${BASE[k].name}</i>
       </button>`).join('');
@@ -147,6 +146,13 @@ function buildUI(){
   });
 }
 
+function syncTracks(ids){
+  for(const id of ids){
+    const el=document.getElementById(id);
+    el.style.setProperty('--pos',100*(el.value-el.min)/(el.max-el.min)+'%');
+  }
+}
+
 function syncSliders(){
   document.getElementById('tilt').value=state.tilt;
   document.getElementById('azim').value=state.azim;
@@ -156,6 +162,7 @@ function syncSliders(){
   document.getElementById('vOff').textContent=state.off.toFixed(2);
   document.getElementById('faces').value=state.faces;
   document.getElementById('faceVal').textContent=state.faces;
+  syncTracks(['faces','tilt','azim','off']);
   syncPivotUI();
 }
 
@@ -256,6 +263,7 @@ function syncPipeVals(){
   document.getElementById('mainShapeName').textContent = pipe.type==='cone' ? '实心圆柱'
     : hollowMain() ? '纵向空心圆柱' : '实心圆柱';
   document.getElementById('mainInnerWrap').classList.toggle('hidden-block', pipe.type==='cone');
+  syncTracks(['mainR','pipeR','pipeInner','pipeE','pipeZ']);
   document.getElementById('pipeRVal').textContent=pipe.R.toFixed(2);
   document.getElementById('pipeZVal').textContent=pipe.z0.toFixed(2);
   document.getElementById('pipeEVal').textContent=pipe.e.toFixed(2);
@@ -520,6 +528,7 @@ document.getElementById('pivotSel').addEventListener('change',e=>setPivot(+e.tar
 document.getElementById('faces').addEventListener('input',e=>{
   state.faces=+e.target.value;
   document.getElementById('faceVal').textContent=state.faces;
+  syncTracks(['faces','tilt','azim','off']);
   solid=buildSolid(state.type,state.faces);
   invalidatePivots();
   state.pivot=0;
@@ -617,7 +626,7 @@ document.getElementById('saveBtn').onclick=addSaved;
 let last=performance.now();
 function loop(t){
   const dt=Math.min(50,t-last); last=t;
-  if(state.auto && state.mode==='section' && !document.getElementById('modal').classList.contains('show')){
+  if(state.auto && state.mode==='section' && !document.getElementById('modal').classList.contains('show') && !projectionDialog.open){
     state.azim=(state.azim+dt*0.02)%360;
     syncSliders();
     refresh();
@@ -638,3 +647,12 @@ if(rightPanel) new ResizeObserver(()=>{ drawOrtho(); drawOrthoSec(); }).observe(
 window.addEventListener('resize',()=>{ resize(); drawThumb(); drawOrtho(); drawOrthoSec(); });
 renderSaved();
 requestAnimationFrame(loop);
+
+systemTheme.addEventListener('change',()=>{
+  palette=readPalette();
+  drawThumb();
+  drawOrthoSec();
+  drawOrtho();
+  drawLargeProjection();
+  markDirty();
+});

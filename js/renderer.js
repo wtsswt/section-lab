@@ -1,5 +1,14 @@
 'use strict';
 
+// CSS 是界面与画布共用的配色来源。导出的模型 PNG 也保留画布底色。
+const systemTheme=matchMedia('(prefers-color-scheme: dark)');
+function readPalette(){
+  const style=getComputedStyle(document.documentElement);
+  const names=['board','edge','cross','cut','hidden','ink','secondary','muted','grid','grid-major','live'];
+  return Object.fromEntries(names.map(name=>[name,style.getPropertyValue('--'+name).trim()]));
+}
+let palette=readPalette();
+
 /* 相机 / 投影 */
 function makeCam(w,h,ortho){
   const yaw=state.yaw*DEG, pitch=state.pitch*DEG;
@@ -15,7 +24,7 @@ function makeCam(w,h,ortho){
   const r=[-sy, cy, 0];
   const u=[-sp*cy, -sp*sy, cp];
   // 正交模式：投影像素比例 = 透视在视点处的比例，尺寸一致但去除近大远小
-  const base=Math.min(w,h)*1.34;
+  const base=Math.min(w,h)*(w<480 ? 1.15 : 1.34);
   return {eye,f,r,u,focal: ortho? base/Math.max(state.dist,.1) : base, ortho:!!ortho, cx:w/2, cy:h*0.5};
 }
 function proj(cam,p){
@@ -34,6 +43,12 @@ let camFly=null;
 const easeOut=t=>1-Math.pow(1-t,3);
 
 function flyTo(preset, ms){
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches){
+    stopFly();
+    Object.assign(state,preset);
+    markDirty();
+    return;
+  }
   const dist = preset.dist!==undefined ? preset.dist : state.dist;
   const dy=((preset.yaw-state.yaw+540)%360)-180;         // yaw 走最短的一侧
   camFly={t0:performance.now(), ms:ms||380,
@@ -61,24 +76,6 @@ function tubeFrame(axis){
   return {a,e1,e2};
 }
 
-/* 挖孔用的判据：从体占住的整块区域（圆柱的全截面、球、圆锥），
-   注意取的是"外轮廓包住的体积"，不是圆筒壁厚那一圈——从体是一根管子时，
-   它整个插在主体里，管子占的正是它的外廓；内孔是管子自己的空腔，与主体无关。
-   主体的外壁、内壁都拿它裁剪，孔口边界正好落在解出的相贯线上。 */
-function insideB(p){
-  if(pipe.type==='sphere'){
-    const dx=p[0], dy=p[1]-pipe.e, dz=p[2]-pipe.z0;
-    return dx*dx+dy*dy+dz*dz < pipe.R*pipe.R;
-  }
-  if(Math.abs(p[0])>=pipe.L) return false;
-  const dy=p[1]-pipe.e, dz=p[2]-pipe.z0;
-  if(pipe.type==='cone') return Math.hypot(dy,dz) < coneK()*(p[0]+pipe.L);
-  return dy*dy+dz*dz < pipe.R*pipe.R;
-}
-
-const TINT_A={front:'rgba(74,114,180,.30)', back:'rgba(40,66,110,.13)', rim:'rgba(150,184,230,.62)'};
-const TINT_B={front:'rgba(206,176,122,.07)', back:'rgba(180,142,84,.03)', rim:'rgba(206,176,122,.34)'};
-
 /* 用另一实体的内部区域裁剪面片：逐边二分求交点，切边与真实相贯线一致。
    直接按面片中心跳过会留下方块状缺口（转动视角时像马赛克），这里改真裁剪。 */
 function clipPolyBy(pts, inside){
@@ -103,7 +100,7 @@ function clipPolyBy(pts, inside){
 
 /* 造一段管：外壁半径 R；inner > 0 时再补一圈同轴内壁与两端环形端面，就是圆筒。
    每张面片按自己的法向着色，内壁法向朝轴线，着色天然偏暗，看得出是个孔。 */
-function tubeBundle(cam, center, axis, R, halfLen, N, nSeg, tint, holes, inner){
+function tubeBundle(cam, center, axis, R, halfLen, N, nSeg, holes, inner){
   const {a,e1,e2}=tubeFrame(axis);
   const Ri = inner>0 ? inner : 0;
   const pt=(rad,t,s)=>{
@@ -112,18 +109,14 @@ function tubeBundle(cam, center, axis, R, halfLen, N, nSeg, tint, holes, inner){
             center[1]+rad*(c*e1[1]+sn*e2[1])+a[1]*s,
             center[2]+rad*(c*e1[2]+sn*e2[2])+a[2]*s];
   };
-  const quads=[], rings=[];
+  const quads=[];
   const walls = Ri>0 ? [[R,1],[Ri,-1]] : [[R,1]];
   for(const [rad,sg] of walls){
-    const face=[];
     for(let i=0;i<N;i++){
       const t0=2*Math.PI*i/N, t1=2*Math.PI*(i+1)/N, tm=(t0+t1)/2;
       const nrm=[sg*(Math.cos(tm)*e1[0]+Math.sin(tm)*e2[0]),
                  sg*(Math.cos(tm)*e1[1]+Math.sin(tm)*e2[1]),
                  sg*(Math.cos(tm)*e1[2]+Math.sin(tm)*e2[2])];
-      const probe=pt(rad,tm,0);
-      // 平行投影下"视点"在无穷远，朝向要用视线方向判，否则轮廓缝会偏十几度
-      face.push(V.dot(nrm, cam.ortho ? V.mul(cam.f,-1) : V.sub(cam.eye,probe))>0);
       // 轴向再分段：否则一个面片是整条母线长的长条，挖孔会挖掉整条竖带
       for(let k=0;k<nSeg;k++){
         const s0=-halfLen+2*halfLen*k/nSeg, s1=-halfLen+2*halfLen*(k+1)/nSeg;
@@ -137,9 +130,6 @@ function tubeBundle(cam, center, axis, R, halfLen, N, nSeg, tint, holes, inner){
         quads.push({pts:P, z:zs/P.length, n:nrm});
       }
     }
-    const seams=[];
-    for(let i=0;i<N;i++) if(face[i]!==face[(i+1)%N]) seams.push(2*Math.PI*(i+1)/N);
-    rings.push({rad, inner:sg<0, seams, caps:[halfLen,-halfLen], ring:(t,s)=>pt(rad,t,s)});
   }
 
   /* 两端封口。侧壁单独存在时，正对轴线看过去整段管子会退化成一条线，
@@ -165,13 +155,13 @@ function tubeBundle(cam, center, axis, R, halfLen, N, nSeg, tint, holes, inner){
       }
     }
   }
-  return {quads, rings, tint, holes, halfLen, N};
+  return quads;
 }
 
 /* 造一个圆锥：锥顶在 center − a·halfLen，底圆（半径 R）在 center + a·halfLen。
    锥面用二维网格铺面片，底圆补一块圆盘——正对轴线看时要能看到那块底面，
    否则锥体会像一个空心喇叭。 */
-function coneBundle(cam, center, axis, R, halfLen, N, nSeg, tint, holes){
+function coneBundle(cam, center, axis, R, halfLen, N, nSeg, holes){
   const {a,e1,e2}=tubeFrame(axis);
   const k=R/(2*halfLen);
   const pt=(t,s)=>{
@@ -180,15 +170,12 @@ function coneBundle(cam, center, axis, R, halfLen, N, nSeg, tint, holes){
             center[1]+r*(c*e1[1]+sn*e2[1])+a[1]*s,
             center[2]+r*(c*e1[2]+sn*e2[2])+a[2]*s];
   };
-  const quads=[], rings=[];
-  const face=[];
+  const quads=[];
   for(let i=0;i<N;i++){
     const t0=2*Math.PI*i/N, t1=2*Math.PI*(i+1)/N, tm=(t0+t1)/2;
     const nrm=V.norm([-k*a[0]+Math.cos(tm)*e1[0]+Math.sin(tm)*e2[0],
                       -k*a[1]+Math.cos(tm)*e1[1]+Math.sin(tm)*e2[1],
                       -k*a[2]+Math.cos(tm)*e1[2]+Math.sin(tm)*e2[2]]);
-    const probe=pt(tm,0);
-    face.push(V.dot(nrm, cam.ortho ? V.mul(cam.f,-1) : V.sub(cam.eye,probe))>0);
     for(let j=0;j<nSeg;j++){
       const s0=-halfLen+2*halfLen*j/nSeg, s1=-halfLen+2*halfLen*(j+1)/nSeg;
       let poly=[pt(t0,s0), pt(t1,s0), pt(t1,s1), pt(t0,s1)];
@@ -201,9 +188,6 @@ function coneBundle(cam, center, axis, R, halfLen, N, nSeg, tint, holes){
       quads.push({pts:P, z:zs/P.length, n:nrm});
     }
   }
-  const seams=[];
-  for(let i=0;i<N;i++) if(face[i]!==face[(i+1)%N]) seams.push(2*Math.PI*(i+1)/N);
-  rings.push({rad:R, inner:false, seams, caps:[halfLen], ring:(t,s)=>pt(t,s)});
 
   // 底圆盘：平的那一块，半径从 0 到 R 都落在 s = halfLen 这个平面上
   const nCap=Math.max(2,Math.round(N/24));
@@ -225,106 +209,79 @@ function coneBundle(cam, center, axis, R, halfLen, N, nSeg, tint, holes){
       quads.push({pts:P, z:zs/P.length, n:nrm});
     }
   }
-  return {quads, rings, tint, holes, halfLen, N};
+  return quads;
 }
 
-function strokeBundle(cam, ctx, bd){
-  if(!bd.rings) return;
-  const {rings, halfLen, N, tint, holes}=bd;
-  const M=48;
-  for(const rg of rings){
-    ctx.save();
-    ctx.strokeStyle=tint.rim;
-    if(rg.inner) ctx.globalAlpha=0.55;        // 内壁的轮廓线压暗，别抢外轮廓
-    ctx.lineWidth=1.15;
-    for(const s of (rg.caps||[halfLen,-halfLen])){
-      ctx.beginPath();
-      for(let i=0;i<=N;i++){
-        const p=proj(cam,rg.ring(2*Math.PI*i/N, s));
-        i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y);
-      }
-      ctx.closePath(); ctx.stroke();
-    }
-    ctx.lineWidth=1.3;
-    for(const t of rg.seams){
-      let pen=false;
-      ctx.beginPath();
-      for(let k=0;k<=M;k++){
-        const s=halfLen - 2*halfLen*k/M;
-        const p=rg.ring(t,s);
-        const q=proj(cam,p);
-        if(holes && holes(p)){ pen=false; continue; }
-        if(!pen){ ctx.moveTo(q.x,q.y); pen=true; }
-        else ctx.lineTo(q.x,q.y);
-      }
+// 在填色之后描线。每段虚线的两侧留窄底边，间隙保持透明。
+function strokeIntersection(ctx,visible,compact=false){
+  const width=compact ? (visible?2:1.55) : (visible?2.8:2.2);
+  ctx.save();
+  ctx.lineCap=visible?'round':'butt';
+  ctx.lineJoin='round';
+  ctx.setLineDash(visible?[]:compact?[4,3]:[7,4.5]);
+  ctx.lineWidth=width+(compact?1:1.8);
+  ctx.strokeStyle=hexA(palette.board,.92);
+  ctx.stroke();
+  ctx.lineWidth=width;
+  ctx.strokeStyle=visible?palette.cut:palette.hidden;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPipeLines(ctx,toEye,project,compact,edges,features){
+  const runs=projectionRuns(toEye,edges);
+  ctx.save();
+  ctx.lineJoin='round';
+  function paint(group){
+    // 同组交线共用描边，避免后一段的底边在接缝处盖掉前一段。
+    const curve=group==='hidden' || group==='visible';
+    if(curve) ctx.beginPath();
+    for(const run of runs[group]){
+      if(!curve) ctx.beginPath();
+      run.pts.forEach((p,i)=>{
+        const {x,y}=project(p);
+        if(i) ctx.lineTo(x,y);
+        else ctx.moveTo(x,y);
+      });
+      if(curve) continue;
+      const hidden=group==='hiddenEdges';
+      ctx.setLineDash(hidden ? (compact?[3,3]:[5,4]) : []);
+      ctx.lineWidth=hidden ? (compact?1.15:1.4) : (compact?1.55:1.8);
+      ctx.strokeStyle=run.owner==='A' ? palette.edge : palette.cross;
       ctx.stroke();
     }
-    ctx.restore();
+    if(curve) strokeIntersection(ctx,group==='visible',compact);
   }
-}
-
-/* 相贯线：逐段判可见性，可见实线、不可见虚线。
-   pass='hid' 只画被遮挡段，'vis' 只画可见段。
-   两遍必须分开画、且有先后：遮挡段的虚线要落在半透明壁的**下面**。
-   以前所有段都画在最上层，被遮的那半截虚线压在半透明壁的正面，看着就是
-   "近虚远实"——虚实判得没错，但画出来是反的。
-   圆筒内壁那圈（mIn / cIn）画细一点、暗一点：它本来就埋在壁里，不该和外圈抢视觉。 */
-function drawPierceCurves(cam, ctx, pass){
-  const wantVis = pass!=='hid';
-  ctx.lineCap='round';
-  ctx.lineJoin='round';
-  const setStyle = (vis, inner) => {
-    if(vis){
-      ctx.setLineDash([]);
-      ctx.strokeStyle=inner?'rgba(255,238,196,.84)':'rgba(255,238,196,.98)';
-      ctx.lineWidth=inner?1.8:2.3;
-      ctx.shadowBlur=inner?4:7; ctx.shadowColor='rgba(240,205,130,.75)';
-    }else{
-      ctx.setLineDash([4,4.5]);
-      ctx.strokeStyle=inner?'rgba(217,185,120,.42)':'rgba(217,185,120,.62)';   // 垫在壁下会被压暗，透明度给足
-      ctx.lineWidth=inner?1.05:1.25;
-      ctx.shadowBlur=0;
+  paint('hiddenEdges');
+  paint('hidden');
+  paint('visibleEdges');
+  paint('visible');
+  ctx.setLineDash([]);
+  for(const p of pipeContacts){
+    const q=project(p);
+    ctx.beginPath(); ctx.arc(q.x,q.y,compact?2.5:4,0,TAU);
+    ctx.fillStyle=palette.cut; ctx.fill();
+  }
+  if(features){
+    for(const {p} of pipeFeat){
+      if(rayBlocked(p,toEye)) continue;
+      const q=project(p);
+      ctx.beginPath(); ctx.arc(q.x,q.y,3.2,0,TAU);
+      ctx.fillStyle=palette.board; ctx.fill();
+      ctx.strokeStyle=palette.cut;
+      ctx.lineWidth=1.8; ctx.stroke();
     }
-  };
-  for(const c of pipeParts){
-    const pts=c.pts, inner=!!(c.mIn||c.cIn);
-    let run=null;
-    const flush=()=>{
-      if(run && run.P.length>1 && run.vis===wantVis){
-        setStyle(run.vis, inner);
-        ctx.beginPath();
-        run.P.forEach((q,k)=>k?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y));
-        ctx.stroke();
-      }
-      run=null;
-    };
-    for(let k=0;k<pts.length-1;k++){
-      const a=pts[k], b=pts[k+1];
-      const mid=[(a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2];
-      const vis=pipeVisible(mid,cam,c);
-      if(!run || run.vis!==vis){ flush(); run={vis, P:[proj(cam,a)]}; }
-      run.P.push(proj(cam,b));
-    }
-    flush();
-    ctx.setLineDash([]);
-    ctx.shadowBlur=0;
   }
-  // 特征点跟随所在段一起分层：可见的在上层，被挡的跟着沉到壁下
-  for(const f of pipeFeat){
-    if(pipeVisible(f.p,cam,f.c)!==wantVis) continue;
-    const q=proj(cam,f.p);
-    ctx.beginPath();
-    ctx.arc(q.x,q.y,3.1,0,Math.PI*2);
-    ctx.fillStyle='rgba(9,16,28,.75)'; ctx.fill();
-    ctx.strokeStyle=wantVis?'rgba(248,235,205,.95)':'rgba(217,185,120,.45)';
-    ctx.lineWidth=1.4; ctx.stroke();
-  }
+  ctx.restore();
 }
 
 /* 实体着色：每个立体先画进自己的离屏画布，层内一律用不透明色（同色描边收边），
    相邻面片之间不会漏出背景——逐片半透明填色时，片与片的交界漏 1px 背景，
    密排起来就是一层网格状的马赛克。整层再按统一透明度合成，主体仍可透出后面的从体。 */
-const TINT_RGB={A:[96,140,208], B:[224,196,148]};
+function surfaceRGB(key){
+  const hex=key==='A'?palette.edge:palette.cross;
+  return hex.slice(1).match(/../g).map(pair=>parseInt(pair,16));
+}
 const layerBuf={A:null,B:null};
 function bufFor(key){
   const w=Math.round(W*DPR), h=Math.round(H*DPR);
@@ -341,7 +298,7 @@ function layerCtx(key){
   return g;
 }
 function paintTubeLayer(key, quads, cam){
-  const g=layerCtx(key), base=TINT_RGB[key];
+  const g=layerCtx(key), base=surfaceRGB(key);
   const vd=V.mul(cam.f,-1);
   const order=quads.slice().sort((a,b)=>b.z-a.z);
   for(const q of order){
@@ -356,7 +313,7 @@ function paintTubeLayer(key, quads, cam){
 }
 /* 球的投影就是圆，用径向渐变直接着到层里：比逐面片平涂顺，也没有纬度带 */
 function paintBallLayer(key, center, R, cam){
-  const g=layerCtx(key), base=TINT_RGB[key];
+  const g=layerCtx(key), base=surfaceRGB(key);
   const c=proj(cam,center), r=R*cam.focal;
   const grad=g.createRadialGradient(c.x-r*0.30,c.y-r*0.34,r*0.05,c.x,c.y,r*1.02);
   const mix=k=>`rgb(${Math.round(base[0]*k)},${Math.round(base[1]*k)},${Math.round(base[2]*k)})`;
@@ -365,7 +322,7 @@ function paintBallLayer(key, center, R, cam){
   grad.addColorStop(1,mix(0.40));
   g.beginPath(); g.arc(c.x,c.y,r,0,Math.PI*2);
   g.fillStyle=grad; g.fill();
-  g.strokeStyle='rgba(214,186,136,.34)'; g.lineWidth=1.2; g.stroke();
+  g.strokeStyle=hexA(palette.cross,.34); g.lineWidth=1.2; g.stroke();
 }
 
 function renderPierce(ctx){
@@ -375,47 +332,34 @@ function renderPierce(ctx){
   const lo = fastRender ? 0.55 : 1;
   // 主体上被从体占住的面片裁掉（挖孔），否则不透明的壁会把从体整个盖住，看不出"穿墙"。
   // 主体内孔半径 > 0 时它是一根圆筒，外壁内壁连同上下环形端面一起造出来。
-  const A=tubeBundle(cam,[0,0,0],[0,0,1],PIPE_A.R,PIPE_A.H,Math.round(96*lo),Math.round(34*lo),TINT_A, insideB,
+  const A=tubeBundle(cam,[0,0,0],[0,0,1],PIPE_A.R,PIPE_A.H,Math.round(96*lo),Math.round(34*lo),insideB,
                      hollowMain()?PIPE_A.r:0);
   const isBall = pipe.type==='sphere';
   const isCone = pipe.type==='cone';
   const B = isBall ? null
     : isCone
-      ? coneBundle(cam,[0,pipe.e,pipe.z0],[1,0,0],pipe.R,pipe.L,Math.round(88*lo),Math.round(44*lo),TINT_B, null)
-      : tubeBundle(cam,[0,pipe.e,pipe.z0],[1,0,0],pipe.R,pipe.L,Math.round(56*lo),Math.round(24*lo),TINT_B, null,
+      ? coneBundle(cam,[0,pipe.e,pipe.z0],[1,0,0],pipe.R,pipe.L,Math.round(88*lo),Math.round(44*lo),insideMain)
+      : tubeBundle(cam,[0,pipe.e,pipe.z0],[1,0,0],pipe.R,pipe.L,Math.round(56*lo),Math.round(24*lo),insideMain,
                    hollowCross()?pipe.r:0);
 
-  paintTubeLayer('A',A.quads,cam);
+  paintTubeLayer('A',A,cam);
   if(isBall) paintBallLayer('B',[0,pipe.e,pipe.z0],pipe.R,cam);
-  else paintTubeLayer('B',B.quads,cam);
-
-  // 被遮挡段先画，让它落在半透明壁的下面：这样看过去虚线在"里面"，
-  // 而不是浮在近侧壁的正面冒充近处
-  drawPierceCurves(cam, ctx, 'hid');
+  else paintTubeLayer('B',B,cam);
 
   // 球比主体大时会成片压住主体的壁，所以球画在壁的下面（透过壁看球）；
   // 从体是细圆柱时反过来，管子的近侧表面本来就在壁的前面
   ctx.save();
   if(isBall){
     ctx.globalAlpha=0.30; ctx.drawImage(bufFor('B'),0,0,W,H);
-    ctx.globalAlpha=0.33; ctx.drawImage(bufFor('A'),0,0,W,H);
+    ctx.globalAlpha=0.25; ctx.drawImage(bufFor('A'),0,0,W,H);
   }else{
-    ctx.globalAlpha=0.33; ctx.drawImage(bufFor('A'),0,0,W,H);
+    ctx.globalAlpha=0.25; ctx.drawImage(bufFor('A'),0,0,W,H);
     // 圆锥的体量大，压得太实会把主体的壁整片盖掉，透明度再低一档
     ctx.globalAlpha=isCone?0.18:0.24; ctx.drawImage(bufFor('B'),0,0,W,H);
   }
   ctx.restore();
 
-  if(state.showEdges){
-    strokeBundle(cam,ctx,A);
-    if(B) strokeBundle(cam,ctx,B);
-  }
-  for(const p of pipeContacts){
-    const q=proj(cam,p);
-    ctx.beginPath(); ctx.arc(q.x,q.y,4,0,TAU);
-    ctx.fillStyle='#ffeec4'; ctx.fill();
-  }
-  drawPierceCurves(cam,ctx,'vis');
+  drawPipeLines(ctx,V.mul(cam.f,-1),p=>proj(cam,p),false,state.showEdges,true);
   drawAxis(ctx,cam);
 }
 /* 主视图渲染 */
@@ -431,40 +375,26 @@ function resize(){
   view.width = Math.round(W*DPR);
   view.height = Math.round(H*DPR);
   vctx.setTransform(DPR,0,0,DPR,0,0);
-  measureAxisPad(r);
+
   drawOrtho();
   markDirty();
 }
 
-/* 坐标轴避让：控制条浮在画布上时，把它让开；手机上控制条在画布外则用固定边距 */
-let AXIS_PAD = 58;
-function measureAxisPad(vr){
-  AXIS_PAD = 58;                                  // 控制条不在画布上时，贴着左下角放
-  const bar = document.querySelector('.plane-bar');
-  /* 相贯模式下整条控制条是 display:none，getBoundingClientRect 全是 0，
-     旧版直接拿它算避让，于是 AXIS_PAD 变成整个画布高，图例被顶到画布外面去。 */
-  if(!bar || !bar.offsetParent) return;
-  const br = bar.getBoundingClientRect();
-  if(br.height < 8) return;
-  const overlap = vr.bottom - br.top;
-  if(overlap > 16) AXIS_PAD = overlap + 50;
-}
-
 function drawAmbient(ctx,w,h){
-  const cx=w/2, cy=h*0.46;
   ctx.save();
-  ctx.strokeStyle='rgba(122,160,214,.055)';
-  ctx.lineWidth=1;
-  for(let i=1;i<=4;i++){
-    const r=Math.min(w,h)*(0.16*i);
-    ctx.beginPath(); ctx.ellipse(cx,cy,r,r*0.42,0,0,Math.PI*2); ctx.stroke();
-  }
-  ctx.strokeStyle='rgba(122,160,214,.035)';
-  for(let i=0;i<12;i++){
-    const a=i*Math.PI/6;
+  ctx.fillStyle=palette.board;
+  ctx.fillRect(0,0,w,h);
+  // 方格线与导出的 PNG 一同绘制。
+  for(const step of [24,120]){
+    ctx.strokeStyle=step===24 ? palette.grid : palette['grid-major'];
+    ctx.lineWidth=1;
     ctx.beginPath();
-    ctx.moveTo(cx+Math.cos(a)*Math.min(w,h)*0.1, cy+Math.sin(a)*Math.min(w,h)*0.042);
-    ctx.lineTo(cx+Math.cos(a)*Math.min(w,h)*0.78, cy+Math.sin(a)*Math.min(w,h)*0.33);
+    for(let x=Math.round(w/2)%step+.5;x<w;x+=step){
+      ctx.moveTo(x,0);ctx.lineTo(x,h);
+    }
+    for(let y=Math.round(h/2)%step+.5;y<h;y+=step){
+      ctx.moveTo(0,y);ctx.lineTo(w,y);
+    }
     ctx.stroke();
   }
   ctx.restore();
@@ -480,9 +410,9 @@ function drawAmbient(ctx,w,h){
      · 与视线夹角很小时按制图惯例变成空心圆，箭头与圆之间用 smoothstep 交叉淡入淡出，
        中间没有突变点；轴序仍按 depth 排，指向观察者的压在最上面 */
 const AXIS_DEFS=[
-  {v:[1,0,0], hex:'#7aa0d6', label:'X'},
-  {v:[0,1,0], hex:'#6fd3a0', label:'Y'},
-  {v:[0,0,1], hex:'#d9b978', label:'Z'}
+  {v:[1,0,0], get hex(){return palette.edge}, label:'X'},
+  {v:[0,1,0], get hex(){return palette.live}, label:'Y'},
+  {v:[0,0,1], get hex(){return palette.cut}, label:'Z'}
 ];
 function hexA(hex,a){
   const n=parseInt(hex.slice(1),16);
@@ -496,18 +426,18 @@ function drawAxis(ctx,cam){
   const R  = ringR*1.06;
   const ox = Math.max(W<520?44:56, R+10);    // 窄画布上也要给圆环留出边距
   // 万一避让值大过画布高（控制条几乎盖满画布），宁可让图例压一点控制条，也不能被顶到画布外
-  const oy = Math.max(R+10, Math.min(H-AXIS_PAD, H-R-8));
+  const oy = Math.max(R+10, Math.min(H-58, H-R-8));
 
   ctx.save();
 
   // 底衬：极淡的暗圆 + 一道细环，只为把字母从网格里托出来，不构成色块
   const bg=ctx.createRadialGradient(ox,oy,0,ox,oy,R);
-  bg.addColorStop(0,'rgba(9,14,24,.70)');
-  bg.addColorStop(.60,'rgba(9,14,24,.40)');
-  bg.addColorStop(1,'rgba(9,14,24,0)');
+  bg.addColorStop(0,hexA(palette.board,.70));
+  bg.addColorStop(.60,hexA(palette.board,.40));
+  bg.addColorStop(1,hexA(palette.board,0));
   ctx.fillStyle=bg;
   ctx.beginPath(); ctx.arc(ox,oy,R,0,Math.PI*2); ctx.fill();
-  ctx.strokeStyle='rgba(122,160,214,.07)'; ctx.lineWidth=1;
+  ctx.strokeStyle=hexA(palette.edge,.07); ctx.lineWidth=1;
   ctx.beginPath(); ctx.arc(ox,oy,ringR,0,Math.PI*2); ctx.stroke();
 
   ctx.font='600 '+Math.round(clamp(L*0.40,9,11))+'px ui-monospace,Menlo,monospace';
@@ -515,7 +445,7 @@ function drawAxis(ctx,cam){
 
   const put=(txt,x,y,hex,fade)=>{                 // 带描边的字母
     ctx.lineWidth=3; ctx.lineJoin='round';
-    ctx.strokeStyle='rgba(6,10,18,.92)';
+    ctx.strokeStyle=hexA(palette.board,.92);
     ctx.strokeText(txt,x,y);
     ctx.fillStyle=hexA(hex,.80*fade+.14);
     ctx.fillText(txt,x,y);
@@ -597,7 +527,7 @@ function drawAxis(ctx,cam){
 
   // 原点
   ctx.beginPath(); ctx.arc(ox,oy,1.7,0,Math.PI*2);
-  ctx.fillStyle='rgba(223,231,242,.6)'; ctx.fill();
+  ctx.fillStyle=hexA(palette.ink,.6); ctx.fill();
   ctx.restore();
 }
 
@@ -629,7 +559,7 @@ function render(){
     ctx.beginPath();
     pts.forEach((p,k)=>k?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
     ctx.closePath();
-    ctx.fillStyle='rgba(56,88,140,.07)';
+    ctx.fillStyle=hexA(palette.edge,.07);
     ctx.fill();
   }
   // —— 切割平面（半透明面片）
@@ -644,10 +574,10 @@ function render(){
     ctx.beginPath();
     corners.forEach((p,k)=>k?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
     ctx.closePath();
-    ctx.fillStyle='rgba(217,185,120,.022)';
+    ctx.fillStyle=hexA(palette.cut,.05);
     ctx.fill();
     ctx.setLineDash([4,5]);
-    ctx.strokeStyle='rgba(217,185,120,.18)';
+    ctx.strokeStyle=hexA(palette.cut,.48);
     ctx.lineWidth=1;
     ctx.stroke();
     ctx.setLineDash([]);
@@ -660,7 +590,7 @@ function render(){
     ctx.beginPath();
     pts.forEach((p,k)=>k?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
     ctx.closePath();
-    ctx.fillStyle='rgba(78,118,184,.075)';
+    ctx.fillStyle=hexA(palette.edge,.12);
     ctx.fill();
   }
 
@@ -679,11 +609,11 @@ function render(){
         // 回转面只留轮廓线与锐边。球没有真正的棱：纬圈相邻面的夹角正好卡在 9° 阈值上，
         // 会被当成"锐边"露出一圈圈纬线，所以球的阈值放高，只画轮廓
         const sharpLim = solid.key==='sphere' ? 25 : 9;
-        alpha = sil ? 0.42 : (e.angle>sharpLim ? 0.2 : 0);
+        alpha = sil ? 0.85 : (e.angle>sharpLim ? 0.2 : 0);
       }
-      else alpha = vis ? 0.62 : 0.2;
+      else alpha = vis ? 0.85 : 0.33;
       if(alpha<=0) continue;
-      ctx.strokeStyle = `rgba(146,180,228,${alpha})`;
+      ctx.strokeStyle = hexA(palette.edge,alpha);
       ctx.lineWidth = (vis||sil) ? 1.05 : 0.8;
       ctx.beginPath();
       ctx.moveTo(P[e.a].x,P[e.a].y);
@@ -696,7 +626,7 @@ function render(){
   if(state.compare && compareSec && compareSec.pts.length>1){
     ctx.save();
     ctx.setLineDash([3,4]);
-    ctx.strokeStyle='rgba(150,168,195,.5)';
+    ctx.strokeStyle=hexA(palette.ink,.5);
     ctx.lineWidth=1;
     ctx.beginPath();
     compareSec.pts.forEach((p,k)=>{
@@ -713,9 +643,9 @@ function render(){
     ctx.beginPath();
     sp.forEach((p,k)=>k?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
     ctx.closePath();
-    ctx.fillStyle='rgba(220,190,128,.24)';
+    ctx.fillStyle=hexA(palette.cut,.24);
     ctx.fill();
-    ctx.strokeStyle='rgba(240,217,168,.9)';
+    ctx.strokeStyle=hexA(palette.cut,.9);
     ctx.lineWidth=1.5;
     ctx.stroke();
 
@@ -727,18 +657,18 @@ function render(){
         const P3=V.add(O, V.add(V.mul(u,q[0]), V.mul(w,q[1])));
         const s=proj(cam,P3);
         ctx.beginPath(); ctx.arc(s.x,s.y,3.4,0,Math.PI*2);
-        ctx.fillStyle='rgba(9,16,28,.6)'; ctx.fill();
-        ctx.strokeStyle='rgba(248,235,205,.95)'; ctx.lineWidth=1.5; ctx.stroke();
+        ctx.fillStyle=hexA(palette.board,.6); ctx.fill();
+        ctx.strokeStyle=hexA(palette.cut,.95); ctx.lineWidth=1.5; ctx.stroke();
       }
     } else if(section.pts.length<=160 && !section.circle){
       for(const p of sp){
-        ctx.fillStyle='rgba(248,235,205,.95)';
+        ctx.fillStyle=hexA(palette.cut,.95);
         ctx.fillRect(p.x-1.8,p.y-1.8,3.6,3.6);
       }
     }
     // 截面轮廓微光
-    ctx.strokeStyle='rgba(217,185,120,.22)';
-    ctx.lineWidth=5;
+    ctx.strokeStyle=hexA(palette.cut,.22);
+    ctx.lineWidth=3;
     ctx.stroke();
   }
 
@@ -747,12 +677,12 @@ function render(){
     const Pv=pivotOf().p, q=proj(cam,Pv);
     ctx.beginPath(); ctx.moveTo(q.x-9,q.y); ctx.lineTo(q.x+9,q.y);
     ctx.moveTo(q.x,q.y-9); ctx.lineTo(q.x,q.y+9);
-    ctx.strokeStyle='rgba(217,185,120,.42)'; ctx.lineWidth=1; ctx.stroke();
+    ctx.strokeStyle=hexA(palette.cut,.42); ctx.lineWidth=1; ctx.stroke();
     ctx.beginPath(); ctx.arc(q.x,q.y,4.2,0,Math.PI*2);
-    ctx.fillStyle='rgba(9,16,28,.78)'; ctx.fill();
-    ctx.strokeStyle='rgba(248,235,205,.95)'; ctx.lineWidth=1.4; ctx.stroke();
+    ctx.fillStyle=hexA(palette.board,.78); ctx.fill();
+    ctx.strokeStyle=hexA(palette.cut,.95); ctx.lineWidth=1.4; ctx.stroke();
     ctx.font='9px ui-monospace,Menlo,monospace';
-    ctx.fillStyle='rgba(240,217,168,.9)'; ctx.textAlign='left';
+    ctx.fillStyle=hexA(palette.cut,.9); ctx.textAlign='left';
     ctx.fillText('P', q.x+8, q.y-8);
   }
 
@@ -781,13 +711,13 @@ function drawThumb(){
   tctx.clearRect(0,0,w,h);
 
   // 网格
-  tctx.strokeStyle='rgba(122,160,214,.07)';
+  tctx.strokeStyle=hexA(palette.edge,.07);
   tctx.lineWidth=1;
   for(let x=0.5;x<w;x+=18){ tctx.beginPath(); tctx.moveTo(x,0); tctx.lineTo(x,h); tctx.stroke(); }
   for(let y=0.5;y<h;y+=18){ tctx.beginPath(); tctx.moveTo(0,y); tctx.lineTo(w,y); tctx.stroke(); }
 
   if(!section || section.pts.length<3){
-    tctx.fillStyle='rgba(122,160,214,.5)';
+    tctx.fillStyle=hexA(palette.edge,.5);
     tctx.font='11px ui-monospace,Menlo,monospace';
     tctx.textAlign='center';
     tctx.fillText(lastCls?.name || '无截面', w/2, h/2);
@@ -797,7 +727,7 @@ function drawThumb(){
   // 各截面使用自己的平面基，居中后按同一比例绘制。
   const current=centerShape(section.p2);
   const reference=state.compare && compareSec ? centerShape(compareSec.p2) : null;
-  const pad=26;
+  const pad=14;
   const scale=Math.min((w-2*pad)/Math.max(current.width,reference?.width||0,EPS),
                        (h-2*pad)/Math.max(current.height,reference?.height||0,EPS));
   const cx=w/2, cy=h/2;
@@ -806,7 +736,7 @@ function drawThumb(){
   if(reference){
     tctx.save();
     tctx.setLineDash([3,4]);
-    tctx.strokeStyle='rgba(150,168,195,.65)';
+    tctx.strokeStyle=hexA(palette.ink,.65);
     tctx.beginPath();
     compareSec.p2.forEach(([x,y],i)=>{
       const [px,py]=map(x,y,reference);
@@ -822,9 +752,9 @@ function drawThumb(){
     i?tctx.lineTo(px,py):tctx.moveTo(px,py);
   });
   tctx.closePath();
-  tctx.fillStyle='rgba(217,185,120,.14)';
+  tctx.fillStyle=hexA(palette.cut,.14);
   tctx.fill();
-  tctx.strokeStyle='rgba(240,217,168,.92)';
+  tctx.strokeStyle=hexA(palette.cut,.92);
   tctx.lineWidth=1.4;
   tctx.stroke();
 
@@ -837,7 +767,7 @@ function drawThumb(){
     };
     tctx.save();
     tctx.setLineDash([3,3]);
-    tctx.strokeStyle='rgba(217,185,120,.45)';
+    tctx.strokeStyle=hexA(palette.cut,.45);
     tctx.lineWidth=1;
     line(ax.major.pmax, ax.major.pmin);
     line(ax.minor.pmax, ax.minor.pmin);
@@ -845,19 +775,19 @@ function drawThumb(){
     for(const q of [ax.major.pmax, ax.major.pmin, ax.minor.pmax, ax.minor.pmin]){
       const [px,py]=map(q[0],q[1]);
       tctx.beginPath(); tctx.arc(px,py,2.9,0,Math.PI*2);
-      tctx.fillStyle='rgba(8,13,22,.75)'; tctx.fill();
-      tctx.strokeStyle='rgba(248,235,205,.9)'; tctx.lineWidth=1.2; tctx.stroke();
+      tctx.fillStyle=hexA(palette.board,.75); tctx.fill();
+      tctx.strokeStyle=hexA(palette.cut,.9); tctx.lineWidth=1.2; tctx.stroke();
     }
   } else {
     xs.forEach((x,i)=>{
       const [px,py]=map(x,ys[i]);
-      tctx.fillStyle='rgba(248,235,205,.9)';
+      tctx.fillStyle=hexA(palette.cut,.9);
       tctx.fillRect(px-1.5,py-1.5,3,3);
     });
   }
 
   // 中心十字
-  tctx.strokeStyle='rgba(217,185,120,.16)';
+  tctx.strokeStyle=hexA(palette.cut,.16);
   tctx.setLineDash([2,3]);
   tctx.beginPath(); tctx.moveTo(cx-16,cy); tctx.lineTo(cx+16,cy); tctx.moveTo(cx,cy-16); tctx.lineTo(cx,cy+16); tctx.stroke();
   tctx.setLineDash([]);

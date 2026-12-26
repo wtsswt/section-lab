@@ -13,70 +13,32 @@ function orthoBox(){
   };
 }
 
-function rectPoly(u0,u1,v0,v1){ return [[u0,v0],[u1,v0],[u1,v1],[u0,v1]]; }
-function circlePoly(cu,cv,r,seg){
-  const p=[]; const n=seg||96;
-  for(let i=0;i<n;i++){ const t=2*Math.PI*i/n; p.push([cu+r*Math.cos(t), cv+r*Math.sin(t)]); }
-  return p;
+const projectionDialog=document.getElementById('projectionDialog');
+const largeCanvas=document.getElementById('projectionLarge');
+const zoomButton=document.getElementById('zoomProjection');
+function setProjectionZoom(zoomed){
+  largeCanvas.classList.toggle('zoomed',zoomed);
+  zoomButton.setAttribute('aria-pressed',String(zoomed));
+  zoomButton.textContent=zoomed?'显示全图':'放大 2×';
+  largeCanvas.parentElement.scrollTo(0,0);
 }
+zoomButton.onclick=()=>setProjectionZoom(!largeCanvas.classList.contains('zoomed'));
 
-/* 每个视图中两个立体的投影轮廓（uv 坐标）与其覆盖区域 */
-function orthoShape(view){
-  const {R,H}=PIPE_A, {R:r,L,z0,e,type}=pipe;
-  const top=view==='top', left=view==='left';
-  const A={poly:top ? circlePoly(0,0,R,128) : rectPoly(-R,R,-H,H)};
-  if(top && hollowMain()) A.bore=circlePoly(0,0,PIPE_A.r,128);
-  const center=top ? e : -z0;
-  const B={};
-  if(left || type==='sphere') B.poly=circlePoly(left?e:0,center,r);
-  else if(type==='cone') B.poly=[[-L,center-r],[L,center],[-L,center+r]];
-  else B.poly=rectPoly(-L,L,center-r,center+r);
-  if(left && hollowCross()) B.bore=circlePoly(e,-z0,pipe.r);
-  return {A,B};
+function drawLargeProjection(){
+  if(!projectionDialog.open) return;
+  const pierce=state.mode==='pierce';
+  drawProjectionCard('projectionLarge',pierce?orthoBox():secBox(),pierce?paintOrthoView:paintSectionView);
 }
-
-function surfPoint3(view, which, u, v){
-  // 纸面 u 是"向右"，国标下主视/俯视右向是 −x，所以这两处 x 取 −u
-  if(which==='A'){
-    if(view==='front') return [-u, 0, -v];
-    if(view==='left')  return [0, u, -v];
-    return [-u, v, PIPE_A.H];
-  }
-  if(pipe.type==='sphere'){
-    if(view==='front') return [-u, pipe.e, -v];
-    if(view==='left')  return [0, u, -v];
-    return [-u, v, pipe.z0];
-  }
-  if(pipe.type==='cone'){
-    if(view==='front') return [-u, pipe.e, -v];          // 轮廓落在过轴线的水平面上
-    if(view==='top')   return [-u, v, pipe.z0];
-    // 沿轴看：轮廓是底圆，锥面上与该 (y,z) 对应的点在 x = ρ/k − L
-    const rho=Math.hypot(u-pipe.e, -v-pipe.z0);
-    const k=coneK()||1e-6;
-    return [Math.max(-pipe.L, Math.min(pipe.L, rho/k-pipe.L)), u, -v];
-  }
-  if(view==='front') return [-u, pipe.e, -v];
-  if(view==='top')   return [-u, v, pipe.z0];
-  return [pipe.L, u, -v];
-}
-
-/* p 是否落在立体内部。正交投影下，轮廓上一点被挡住 ⇔ 它落在另一个立体的内部
-   ——落在里面，说明那个立体的表面必然在视线的近侧。 */
-function insideSolid(p, key){
-  if(key==='A'){
-    if(Math.abs(p[2])>=PIPE_A.H) return false;
-    const q=p[0]*p[0]+p[1]*p[1];
-    if(q>=PIPE_A.R*PIPE_A.R) return false;
-    // 圆筒内孔是空的，视线从孔里穿过去不算被挡
-    return !(hollowMain() && q<PIPE_A.r*PIPE_A.r);
-  }
-  return insideB(p);
-}
-
-function occludedAt(u, v, view, other){
-  const p = surfPoint3(view, other==='B'?'A':'B', u, v);   // 被谁挡就取谁的对面那个立体的点
-  return insideSolid(p, other);
-}
+document.querySelectorAll('.expand').forEach(button=>{
+  button.onclick=()=>{
+    document.getElementById('projectionTitle').textContent=document.getElementById('shapeName').textContent+' · 三视图';
+    setProjectionZoom(false);
+    projectionDialog.showModal();
+    drawLargeProjection();
+  };
+});
+document.getElementById('closeProjection').onclick=()=>projectionDialog.close();
+new ResizeObserver(drawLargeProjection).observe(largeCanvas);
 
 function drawOrtho(){
   if(state.mode==='pierce') drawProjectionCard('ortho',orthoBox(),paintOrthoView);
@@ -99,7 +61,9 @@ function drawProjectionCard(id,{xr,zr,yr,gap},paint){
   ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,w,h);
 
-  const pad=8, labH=13;
+  const large=id==='projectionLarge';
+  const pad=large && w>500?24:12, labH=large?25:17;
+  gap=Math.max(gap,2*(zr+yr)*labH/(h-2*pad-2*labH));
   const tw=2*xr+gap+2*yr, th=2*zr+gap+2*yr;
   const s=Math.min((w-2*pad)/tw,(h-2*pad-labH)/th);
   const ox=(w-tw*s)/2;
@@ -118,8 +82,8 @@ function drawProjectionCard(id,{xr,zr,yr,gap},paint){
     const M=(u,v)=>({x:fr.cx+u*s, y:fr.cy+v*s});
     paint(ctx,fr.key,M,s);
 
-    ctx.font='9px ui-monospace,Menlo,monospace';
-    ctx.fillStyle='rgba(122,160,214,.6)';
+    ctx.font=large?'500 15px system-ui':'500 11px system-ui';
+    ctx.fillStyle=palette.secondary;
     ctx.textAlign='left'; ctx.textBaseline='alphabetic';
     ctx.fillText(ORTHO_FRAMES[fr.key].label, fr.cx-(fr.key==='left'?yr:xr)*s, fr.labY);
   }
@@ -167,13 +131,13 @@ function drawSectionProjection(ctx,project,toEye,sheet){
   if(pts.length===1){
     const {x,y}=projected[0];
     ctx.beginPath(); ctx.arc(x,y,2.5,0,TAU);
-    ctx.fillStyle=sheet?'#946719':'#ffeec4'; ctx.fill();
+    ctx.fillStyle=sheet?'#946719':palette.cut; ctx.fill();
   }
   if(!sheet && pts.length>2){
     ctx.beginPath();
     projected.forEach(({x,y},i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
     ctx.closePath();
-    ctx.fillStyle='rgba(217,185,120,.11)'; ctx.fill();
+    ctx.fillStyle=hexA(palette.cut,.12); ctx.fill();
   }
   const flags=pts.map((p,i)=>{
     const next=pts[(i+1)%pts.length];
@@ -191,8 +155,8 @@ function drawSectionProjection(ctx,project,toEye,sheet){
       pen=true;
     }
     ctx.setLineDash(vis?[]:[3,3]);
-    ctx.strokeStyle=sheet ? (vis?'#99651b':'#bb995f') : (vis?'#ffeec4':'rgba(217,185,120,.4)');
-    ctx.lineWidth=vis?1.65:1;
+    ctx.strokeStyle=sheet ? (vis?'#99651b':'#8c5136') : (vis?palette.cut:palette.hidden);
+    ctx.lineWidth=vis?1.9:1.55;
     ctx.stroke();
   }
   ctx.restore();
@@ -220,11 +184,11 @@ function paintSectionView(ctx,key,map){
   const {vis,hid}=projectEdges(M,toEye);
   if(hid.length){
     ctx.save(); ctx.setLineDash([3.2,3.4]);
-    ctx.strokeStyle='rgba(146,180,228,.32)'; ctx.lineWidth=1;
+    ctx.strokeStyle=hexA(palette.edge,.85); ctx.lineWidth=1;
     ctx.beginPath(); for(const [A,B] of hid){ ctx.moveTo(A.x,A.y); ctx.lineTo(B.x,B.y); } ctx.stroke();
     ctx.restore();
   }
-  ctx.strokeStyle='rgba(158,190,232,.6)'; ctx.lineWidth=1.15; ctx.lineJoin='round';
+  ctx.strokeStyle=palette.edge; ctx.lineWidth=1.15; ctx.lineJoin='round';
   ctx.beginPath(); for(const [A,B] of vis){ ctx.moveTo(A.x,A.y); ctx.lineTo(B.x,B.y); } ctx.stroke();
 
   // —— 截交线投影：可见段实线，被立体挡住的段虚线
@@ -241,142 +205,11 @@ const ORTHO_FRAMES={
   top:  {label:'俯视', en:'TOP',   dir:[0,0,-1], uv:p=>[-p[0],p[1]]}
 };
 
-/* 画一个正交视图：投影面填充 + 轮廓断线 + 相贯线投影。
-   M:(u,v)→像素，sc 为像素/单位（只决定采样密度）。
-   三视图卡片和主画布共用这一段，所以「点俯视」看到的就是卡片里那个俯视。 */
-function paintOrthoView(ctx, key, M, sc){
-  const fr=ORTHO_FRAMES[key];
-  const {A,B}=orthoShape(key);
-
-  // 两个投影面合成一次填充：分开填会在叠加处留下一条"假轮廓"
-  ctx.beginPath();
-  for(const poly of [A.poly,B.poly]){
-    poly.forEach((p,i)=>{ const q=M(p[0],p[1]); i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y); });
-    ctx.closePath();
-  }
-  ctx.fillStyle='rgba(104,140,196,.075)';
-  ctx.fill();
-
-  // 轮廓：被另一个立体表面挡住的段落直接断开——相贯后该处已无棱线，画虚线反而是错的
-  const outline=(poly,other,color,extraHide)=>{
-    const pts=[];
-    for(let i=0;i<poly.length;i++){
-      const a=poly[i], b=poly[(i+1)%poly.length];
-      const n=Math.max(1,Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])*sc/3.2));
-      for(let k=0;k<n;k++){
-        const t=k/n, u=a[0]+(b[0]-a[0])*t, v=a[1]+(b[1]-a[1])*t;
-        pts.push({u,v,hid:occludedAt(u,v,key,other) || (extraHide ? extraHide(u,v) : false)});
-      }
-    }
-    pts.push(pts[0]);
-    let i=0;
-    while(i<pts.length-1){
-      if(pts[i].hid){ i++; continue; }
-      let j=i;
-      while(j+1<pts.length-1 && !pts[j+1].hid) j++;
-      ctx.beginPath();
-      for(let k=i;k<=j+1;k++){ const q=M(pts[k].u,pts[k].v); k===i?ctx.moveTo(q.x,q.y):ctx.lineTo(q.x,q.y); }
-      ctx.strokeStyle=color; ctx.lineWidth=1.3;
-      ctx.stroke();
-      i=j+1;
-    }
-  };
-  outline(A.poly,'B','rgba(150,184,230,.66)');
-  /* 主视图里从体的上、下转向轮廓线穿过主体那一段，落在筒的内腔里：
-     内腔是空的，occludedAt 只问"在不在对方材料里"，判不到它被挡住，
-     于是被当成可见线留了下来——主视图正中就凭空多出两条横线。
-     这一段其实被主体的前壁整段遮着，且相贯线已在孔口把界限交代清楚，省略不画。 */
-  const hideInMain = (key==='front' && pipe.type==='cylinder')
-    ? (u,v)=>Math.abs(u)<=PIPE_A.R+1e-9 && Math.abs(v)<=PIPE_A.H+1e-9
-    : null;
-  outline(B.poly,'A','rgba(210,180,126,.58)',hideInMain);
-
-  // 孔口：正对筒口时是看得见的棱线（实线），侧看时按国标画虚线
-  if(A.bore){
-    ctx.beginPath();
-    A.bore.forEach((p,i)=>{ const q=M(p[0],p[1]); i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y); });
-    ctx.closePath();
-    ctx.strokeStyle='rgba(150,184,230,.55)'; ctx.lineWidth=1.1; ctx.stroke();
-  }
-  if(B && B.bore){
-    ctx.beginPath();
-    B.bore.forEach((p,i)=>{ const q=M(p[0],p[1]); i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y); });
-    ctx.closePath();
-    ctx.strokeStyle='rgba(210,180,126,.5)'; ctx.lineWidth=1.1; ctx.stroke();
-  }
-  if(hollowMain() && key!=='top'){
-    const rr=Math.min(PIPE_A.r, PIPE_A.R-0.01);
-    ctx.save();
-    ctx.setLineDash([3,3.2]);
-    ctx.strokeStyle='rgba(150,184,230,.42)'; ctx.lineWidth=1;
-    for(const u of [-rr,rr]){
-      let pen=false;
-      ctx.beginPath();
-      for(let i=0;i<=96;i++){
-        const v=-PIPE_A.H+2*PIPE_A.H*i/96;
-        if(insideSolid(surfPoint3(key,'A',u,v),'B')){ pen=false; continue; }
-        const q=M(u,v);
-        if(!pen){ ctx.moveTo(q.x,q.y); pen=true; } else ctx.lineTo(q.x,q.y);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-  // 从体内孔的两条转向轮廓线：平行于从体轴线，被管壁包住，按虚线画
-  if(hollowCross() && key!=='left'){
-    const rc=Math.min(pipe.r, pipe.R-0.01);
-    const offs = key==='front'
-      ? [[pipe.e, pipe.z0+rc],[pipe.e, pipe.z0-rc]]
-      : [[pipe.e+rc, pipe.z0],[pipe.e-rc, pipe.z0]];
-    ctx.save();
-    ctx.setLineDash([3,3.2]);
-    ctx.strokeStyle='rgba(210,180,126,.40)'; ctx.lineWidth=1;
-    for(const [yy,zz] of offs){
-      const v = key==='front' ? -zz : yy;
-      ctx.beginPath();
-      for(let i=0;i<=64;i++){
-        const x=-pipe.L+2*pipe.L*i/64;
-        const q=M(-x, v);
-        i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  for(const p of pipeContacts){
-    const q=M(...fr.uv(p));
-    ctx.beginPath(); ctx.arc(q.x,q.y,2,0,TAU);
-    ctx.fillStyle='#ffeec4'; ctx.fill();
-  }
-  // 相贯线的投影：先画不可见段（虚线），再画可见段，避免两半重合时被覆盖
-  const segs={vis:[],hid:[]};
-  const toEye=V.mul(fr.dir,-1);
-  for(const c of pipeParts){
-    const P=c.pts.map(p=>{ const [u,v]=fr.uv(p); const q=M(u,v); q.vis=surfacesFace(p,toEye,c); return q; });
-    if(P.length<2) continue;
-    let i=0;
-    while(i<P.length-1){
-      const vis=P[i].vis; let j=i;
-      while(j+1<P.length-1 && P[j+1].vis===vis) j++;
-      segs[vis?'vis':'hid'].push(P.slice(i,j+2));
-      i=j+1;
-    }
-  }
-  for(const pass of ['hid','vis']){
-    const vis = pass==='vis';
-    ctx.strokeStyle=vis?'rgba(255,238,196,.96)':'rgba(217,185,120,.34)';
-    ctx.lineWidth=vis?1.6:1;
-    ctx.setLineDash(vis?[]:[3,3]);
-    ctx.shadowBlur=vis?4:0; ctx.shadowColor='rgba(240,205,130,.55)';
-    for(const P of segs[pass]){
-      ctx.beginPath();
-      ctx.moveTo(P[0].x,P[0].y);
-      for(let k=1;k<P.length;k++) ctx.lineTo(P[k].x,P[k].y);
-      ctx.stroke();
-    }
-    ctx.setLineDash([]); ctx.shadowBlur=0;
-  }
+// 卡片和放大图只改变比例，使用与主画布相同的三维轮廓和遮挡算法。
+function paintOrthoView(ctx,key,map,scale){
+  const frame=ORTHO_FRAMES[key];
+  const project=p=>map(...frame.uv(p));
+  drawPipeLines(ctx,V.mul(frame.dir,-1),project,scale<75,true,false);
 }
 /* 三视图（第一角投影） */
 const sheet=document.getElementById('sheetCanvas');

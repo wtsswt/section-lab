@@ -3,8 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#060a12">
-<meta name="color-scheme" content="dark">
+<meta name="description" content="用平面切立体，实时观察截面真形、相贯线和第一角投影三视图。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f3f0e8" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#0e1b2b" media="(prefers-color-scheme:dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>截面实验室 · SECTION LAB</title>
 <link rel="stylesheet" href="styles.css">
@@ -23,21 +25,23 @@ var _hmt = _hmt || [];
 <div class="topbar">
   <div class="brand">
     <div class="brand-mark">
-      <svg viewBox="0 0 24 24" fill="none" stroke="#d9b978" stroke-width="1.3" stroke-linejoin="round">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round">
         <path d="M12 2.6 20.5 7v10L12 21.4 3.5 17V7z"/>
         <path d="M3.8 7.2 12 11.9l8.2-4.7M12 11.9V21"/>
       </svg>
     </div>
     <div class="brand-txt">
       <b>截面实验室</b>
-      <span>SECTION LAB · 立体截面探针</span>
+      <span>SECTION LAB</span>
     </div>
   </div>
-  <div class="divider"></div>
-  <div class="top-note">SOLIDS · PLANE · SECTION</div>
+  <nav class="mode-seg" id="modeSeg" aria-label="实验模式">
+    <button data-mode="section" class="on"><svg viewBox="0 0 24 24"><path d="M5 11V4h14v7M5 14v6h14v-6M1 14 23 9"/></svg>截交线</button>
+    <button data-mode="pierce"><svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="6.5"/><circle cx="16" cy="12" r="6.5"/></svg>相贯线</button>
+  </nav>
   <div class="top-right">
     <span class="dot-live"></span>
-    <span class="top-note" style="color:#7d8da6">实时求解</span>
+    <span class="top-note">实时求解</span>
     <button class="ghost-btn" id="btnResetAll">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5"/></svg>
       重置
@@ -50,34 +54,29 @@ var _hmt = _hmt || [];
   <!-- ============ LEFT ============ -->
   <aside class="panel">
     <div class="panel-scroll">
-      <div class="mode-seg" id="modeSeg">
-        <button data-mode="section" class="on">截交线</button>
-        <button data-mode="pierce">相贯线</button>
-      </div>
-
       <div id="solidWrap">
         <div class="sec-head"><h3>选择立体</h3><span>10 SOLIDS</span></div>
         <div class="solid-grid" id="solidGrid"></div>
 
         <div id="faceWrap" class="hidden-block">
-          <div class="sec-head" style="margin-top:16px"><h3>底面棱数</h3><em id="faceVal">6</em></div>
-          <div class="slider-row" style="margin-top:0">
-            <input type="range" id="faces" min="3" max="16" step="1" value="6">
+          <div class="sec-head"><h3>底面棱数</h3><em id="faceVal">6</em></div>
+          <div class="slider-row">
+            <input type="range" id="faces" aria-label="底面棱数" min="3" max="16" step="1" value="6">
             <p class="hint" id="faceHint">只作用于棱柱 / 棱锥，改变底面正多边形的边数。</p>
           </div>
         </div>
       </div>
 
       <div id="planeWrap">
-        <div class="sec-head" style="margin-top:14px"><h3>平面方程</h3><span>PLANE EQ.</span></div>
+        <div class="sec-head"><h3>平面方程</h3><span>PLANE EQ.</span></div>
         <div class="eq-box">
           <code id="eqLine">0.58x + 0.58y + 0.58z = 1.50</code>
           <p id="offsetHint">法向由倾角 θ 与方位 φ 决定，h 是归一化偏移，沿法向的实际位移为 1.575h。</p>
         </div>
 
-        <div class="sec-head" style="margin-top:14px"><h3>旋转点</h3><span>PIVOT</span></div>
+        <div class="sec-head"><h3>旋转点</h3><span>PIVOT</span></div>
         <div class="pivot-row">
-          <select id="pivotSel"></select>
+          <select id="pivotSel" aria-label="旋转点"></select>
           <div class="pivot-val"><span id="pivotName">中心</span><b id="pivotVal">(0.00, 0.00, 0.00)</b></div>
         </div>
         <p class="hint" id="pivotHint">平面绕该点旋转：θ、φ 只改姿态，h = 0 时平面恰好过该点。</p>
@@ -91,37 +90,37 @@ var _hmt = _hmt || [];
         </div>
 
         <div id="mainInnerWrap">
-          <div class="sec-head" style="margin-top:12px"><h3>空心半径 r₁</h3><em id="mainRVal">0.52</em></div>
-          <div class="slider-row" style="margin-top:0">
-            <input type="range" id="mainR" min="0" max="0.80" step="0.01" value="0.52">
+          <div class="sec-head"><h3>空心半径 r₁</h3><em id="mainRVal">0.52</em></div>
+          <div class="slider-row">
+            <input type="range" id="mainR" aria-label="主体内半径" min="0" max="0.80" step="0.01" value="0.52">
           </div>
-          <p class="hint" style="margin-top:2px">主体是纵向圆筒，r₁ = 0 即实心圆柱；壁厚 t = R₁ − r₁ = <b id="mainWallVal" style="color:var(--gold-dim);font-weight:500">0.48</b>。外壁、内壁都算立体的表面，均可与从体相交。</p>
+          <p class="hint">r₁ 为 0 时实心 · 壁厚 <b id="mainWallVal">0.48</b></p>
         </div>
 
-        <div class="sec-head" style="margin-top:16px"><h3>从体</h3><span>CROSS SOLID</span></div>
+        <div class="sec-head"><h3>从体</h3><span>CROSS SOLID</span></div>
         <div class="solid-grid trio" id="pipeGrid"></div>
 
-        <div class="sec-head" style="margin-top:14px"><h3>从体半径 R₂</h3><em id="pipeRVal">0.62</em></div>
-        <div class="slider-row" style="margin-top:0">
-          <input type="range" id="pipeR" min="0.30" max="1.55" step="0.01" value="0.62">
+        <div class="sec-head"><h3>从体半径 R₂</h3><em id="pipeRVal">0.62</em></div>
+        <div class="slider-row">
+          <input type="range" id="pipeR" aria-label="从体半径" min="0.30" max="1.55" step="0.01" value="0.62">
         </div>
 
         <div id="crossInnerWrap" class="hidden-block">
-          <div class="sec-head" style="margin-top:12px"><h3>从体空心半径 r₂</h3><em id="pipeInnerVal">0.36</em></div>
-          <div class="slider-row" style="margin-top:0">
-            <input type="range" id="pipeInner" min="0" max="0.56" step="0.01" value="0.36">
+          <div class="sec-head"><h3>从体空心半径 r₂</h3><em id="pipeInnerVal">0.00</em></div>
+          <div class="slider-row">
+            <input type="range" id="pipeInner" aria-label="从体内半径" min="0" max="0.56" step="0.01" value="0">
           </div>
-          <p class="hint" style="margin-top:2px">r₂ = 0 即实心；壁厚 t₂ = R₂ − r₂ = <b id="pipeWallVal" style="color:var(--gold-dim);font-weight:500">0.26</b>。从体的外壁、内孔壁均可与主体相交。</p>
+          <p class="hint">r₂ 为 0 时实心 · 壁厚 <b id="pipeWallVal">0.62</b></p>
         </div>
 
-        <div class="sec-head" style="margin-top:12px"><h3>轴线高度 z₀</h3><em id="pipeZVal">0.00</em></div>
-        <div class="slider-row" style="margin-top:0">
-          <input type="range" id="pipeZ" min="-0.85" max="0.85" step="0.01" value="0">
+        <div class="sec-head"><h3>轴线高度 z₀</h3><em id="pipeZVal">0.00</em></div>
+        <div class="slider-row">
+          <input type="range" id="pipeZ" aria-label="轴线高度" min="-0.85" max="0.85" step="0.01" value="0">
         </div>
 
-        <div class="sec-head" style="margin-top:12px"><h3>轴线偏距 e</h3><em id="pipeEVal">0.00</em></div>
-        <div class="slider-row" style="margin-top:0">
-          <input type="range" id="pipeE" min="0" max="0.60" step="0.01" value="0">
+        <div class="sec-head"><h3>轴线偏距 e</h3><em id="pipeEVal">0.00</em></div>
+        <div class="slider-row">
+          <input type="range" id="pipeE" aria-label="轴线偏距" min="0" max="0.60" step="0.01" value="0">
         </div>
         <p class="hint" id="pipeHint">从体轴线沿 x 方向，与主体轴线在 z₀ 高度相交。</p>
       </div>
@@ -148,21 +147,27 @@ var _hmt = _hmt || [];
         </button>
       </div>
     </div>
+    <div class="seg" id="viewSeg" role="group" aria-label="观察方向">
+      <button data-cam="front">主视</button>
+      <button data-cam="top">俯视</button>
+      <button data-cam="left">左视</button>
+      <button data-cam="iso" class="on">立体</button>
+    </div>
   </section>
 
   <div class="plane-bar">
     <div class="pb-title"><b>切割平面</b><span>SECTION PLANE</span></div>
     <div class="pb-item">
       <div class="cap"><span>倾角 θ</span><b id="vTilt">54.7°</b></div>
-      <input type="range" id="tilt" min="0" max="90" step="0.1" value="54.7">
+      <input type="range" id="tilt" aria-label="倾角" min="0" max="90" step="0.1" value="54.7">
     </div>
     <div class="pb-item">
       <div class="cap"><span>方位 φ</span><b id="vAzim">45°</b></div>
-      <input type="range" id="azim" min="0" max="360" step="1" value="45">
+      <input type="range" id="azim" aria-label="方位" min="0" max="360" step="1" value="45">
     </div>
     <div class="pb-item">
       <div class="cap"><span>偏移 h</span><b id="vOff">0.00</b></div>
-      <input type="range" id="off" min="-1" max="1" step="0.01" value="0">
+      <input type="range" id="off" aria-label="偏移" min="-1" max="1" step="0.01" value="0">
     </div>
     <button class="auto-btn" id="btnAuto">自动</button>
   </div>
@@ -196,9 +201,9 @@ var _hmt = _hmt || [];
       </div>
 
       <div id="secOrthoWrap">
-        <div class="sec-head" style="margin-top:14px"><h3>三视图</h3><span>ORTHOGRAPHIC</span></div>
+        <div class="sec-head"><h3>三视图</h3><button class="expand" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>放大</button></div>
         <div class="ortho-card"><canvas id="orthoSec"></canvas></div>
-        <p class="foot-note" id="secOrthoNote">第一角投影，长对正 · 高平齐 · 宽相等。实线为可见的截交线投影，虚线为被立体挡住的段落。</p>
+        <p class="foot-note" id="secOrthoNote">第一角投影 · 实线可见，虚线被遮挡。</p>
       </div>
 
       <div id="pipeRight" class="hidden-block">
@@ -215,29 +220,22 @@ var _hmt = _hmt || [];
           <div class="stat"><b id="pcPts">—</b><span>采样点</span></div>
         </div>
 
-        <div class="sec-head" style="margin-top:14px"><h3>作图要点</h3><span>KEY POINTS</span></div>
-        <div class="crit" style="border-color:rgba(122,160,214,.18)">
+        <div class="sec-head"><h3>作图要点</h3><span>KEY POINTS</span></div>
+        <div class="crit">
           <p id="pcNote">相贯线上的最高点、最低点是转向轮廓线上的点，作图时先求出它们再连曲线。</p>
         </div>
 
-        <div class="sec-head" style="margin-top:14px"><h3>三视图</h3><span>ORTHOGRAPHIC</span></div>
+        <div class="sec-head"><h3>三视图</h3><button class="expand" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>放大</button></div>
         <div class="ortho-card"><canvas id="ortho"></canvas></div>
-        <p class="foot-note">第一角投影，长对正 · 高平齐 · 宽相等。金色为相贯线投影，虚线为被遮挡的轮廓。</p>
+        <div class="line-key"><span>可见相贯线</span><span>被挡相贯线</span></div>
       </div>
 
-      <div class="sec-head" style="margin-top:14px"><h3>视角</h3><span>CAMERA</span></div>
-      <div class="seg" id="viewSeg">
-        <button data-cam="front">主视</button>
-        <button data-cam="top">俯视</button>
-        <button data-cam="left">左视</button>
-        <button data-cam="iso" class="on">立体</button>
-      </div>
       <div class="row2">
         <button id="btnCompare">对比截面</button>
       </div>
 
       <div id="secStoreWrap">
-      <div class="sec-head" style="margin-top:14px"><h3>剖面存储</h3><em id="savedCount">0 / 8</em></div>
+      <div class="sec-head"><h3>剖面存储</h3><em id="savedCount">0 / 8</em></div>
       <button id="saveBtn" class="ghost-btn">记录当前截面</button>
       <div id="savedList"></div>
       <button class="gold-btn" id="btnSheet">生成三视图</button>
@@ -247,6 +245,15 @@ var _hmt = _hmt || [];
     <footer class="site-footer">© 2026 swt · AI 辅助生成</footer>
   </aside>
 </div>
+
+<dialog id="projectionDialog" aria-labelledby="projectionTitle">
+  <div class="dialog-head"><h2 id="projectionTitle">三视图</h2><span>第一角投影</span>
+    <button id="zoomProjection" aria-controls="projectionLarge" aria-pressed="false">放大 2×</button>
+    <button id="closeProjection" aria-label="关闭三视图">×</button>
+  </div>
+  <div class="projection-scroll"><canvas id="projectionLarge"></canvas></div>
+  <div class="legend"><span>可见轮廓</span><span>可见交线</span><span>被遮挡</span></div>
+</dialog>
 
 <!-- ============ MODAL ============ -->
 <div class="modal" id="modal">
@@ -271,6 +278,7 @@ var _hmt = _hmt || [];
 <script src="js/geometry.js"></script>
 <script src="js/sections.js"></script>
 <script src="js/intersections.js"></script>
+<script src="js/visibility.js"></script>
 <script src="js/renderer.js"></script>
 <script src="js/projections.js"></script>
 <script src="js/app.js"></script>
