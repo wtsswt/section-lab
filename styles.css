@@ -112,6 +112,7 @@ input[type=range]::-moz-range-thumb { width:10px; height:10px; border-radius:50%
 .eq-box,.crit { padding:12px; border-radius:7px; background:var(--soft) }
 .eq-box code { font:500 13px/1.6 var(--mono); color:var(--emphasis) }
 .eq-box p,.crit p,.foot-note { margin-top:5px }
+#parabolaPreset { width:100%; margin-top:10px; color:var(--emphasis) }
 .pivot-row select { width:100%; color:var(--ink); background:var(--board) }
 .pivot-val { margin:10px 0 6px; font-size:11px; justify-content:space-between }
 .pivot-tag { font-style:normal; letter-spacing:.08em }
@@ -193,12 +194,14 @@ input[type=range]::-moz-range-thumb { width:10px; height:10px; border-radius:50%
 .modal-foot .dash,.legend span:last-child:before { border-top:1.5px dashed }
 .legend span:nth-child(2):before { color:var(--cut) }
 dialog { width:min(94vw,900px); margin:auto; border:1px solid var(--line); border-radius:14px; background:var(--board); color:var(--ink) }
+dialog[open] { display:flex; flex-direction:column; max-height:calc(100dvh - 36px) }
+.dialog-head,dialog .legend { flex:none }
 dialog::backdrop { background:#08131fb0 }
 .dialog-head h2 { font-size:17px }
 .dialog-head span { font-size:12px; color:var(--secondary) }
 #closeProjection { font-size:24px; min-width:44px }
 #zoomProjection { min-height:44px; padding:0 10px; font-size:13px; color:var(--emphasis) }
-.projection-scroll { overflow:auto; overscroll-behavior:contain; height:min(76dvh,105vw,740px) }
+.projection-scroll { min-height:0; overflow:auto; overscroll-behavior:contain; height:min(76dvh,105vw,740px) }
 #projectionLarge { display:block; width:100%; height:100% }
 #zoomProjection[aria-pressed=true] { background:var(--tint); border-radius:7px }
 #projectionLarge.zoomed { width:200%; height:200% }
@@ -264,7 +267,15 @@ dialog::backdrop { background:#08131fb0 }
   * { transition:none !important }
 }
 
+.full-lines { display:flex; align-items:center; min-height:38px; gap:7px; font-size:12px; cursor:pointer }
+.full-lines input { accent-color:var(--accent); width:16px; height:16px }
 .line-key { display:flex; flex-wrap:wrap; gap:5px 16px; color:var(--secondary); font-size:12px; margin-top:9px }
 .line-key span:before { content:""; display:inline-block; width:24px; margin:0 6px 3px 0; border-top:2px solid var(--cut) }
 .line-key span:last-child:before,.legend span:last-child:before { border-top:2px dashed var(--hidden) }
 @media (max-width:355px) { #solidGrid { grid-template-columns:repeat(3,minmax(0,1fr)) } }
+
+@media (max-height:480px) {
+  dialog[open] { max-height:calc(100dvh - 12px) }
+  .dialog-head { padding:0 10px }
+  dialog .legend { padding:5px 8px }
+}

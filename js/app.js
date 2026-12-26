@@ -7,7 +7,7 @@ const state = {
   tilt:54.7, azim:45, off:0,
   pivot:0,                       // 旋转点在 pivotList() 里的序号，0 = 立体中心
   yaw:52, pitch:21, dist:6.4,
-  showEdges:true, showPlane:true,
+  showEdges:true, showPlane:true, fullLines:false,
   auto:false, compare:false
 };
 let solid = null, section = null, lastCls = null;
@@ -90,7 +90,8 @@ function refreshPierce(){
   document.getElementById('pcName').textContent=cls.name;
   document.getElementById('pcRule').textContent=cls.rule;
   document.getElementById('pcSize').textContent=cls.size;
-  document.getElementById('pcNote').textContent=cls.note;
+  document.getElementById('pcNote').textContent=cls.note+
+    (pipeContacts.length?' 实心点可见，空心点被挡。':'');
 
   document.getElementById('pcBranches').textContent=pipeCurves.length;
   let zmin=Infinity,zmax=-Infinity,total=0;
@@ -153,12 +154,16 @@ function syncTracks(ids){
   }
 }
 
+const parabolaTilt=90-CONE.alpha/DEG;
 function syncSliders(){
-  document.getElementById('tilt').value=state.tilt;
+  const tilt=document.getElementById('tilt');
+  const exact=state.type==='cone' && state.tilt===parabolaTilt;
+  tilt.step=exact?'any':'0.1';
+  tilt.value=state.tilt;
   document.getElementById('azim').value=state.azim;
   document.getElementById('off').value=state.off;
-  document.getElementById('vTilt').textContent=state.tilt.toFixed(1)+'°';
-  document.getElementById('vAzim').textContent=Math.round(state.azim)+'°';
+  document.getElementById('vTilt').textContent=state.tilt.toFixed(exact?6:1)+'°';
+  document.getElementById('vAzim').textContent=state.azim+'°';
   document.getElementById('vOff').textContent=state.off.toFixed(2);
   document.getElementById('faces').value=state.faces;
   document.getElementById('faceVal').textContent=state.faces;
@@ -239,6 +244,11 @@ function buildPipeUI(){
       refreshPierce();
     });
   });
+  document.getElementById('fullLines').onchange=e=>{
+    state.fullLines=e.target.checked;
+    drawOrtho();
+    markDirty();
+  };
   syncCrossLimit();
   syncPipeVals();
 }
@@ -329,6 +339,7 @@ function setSolid(key, resetPlane=true){
   buildPivotUI();
   document.querySelectorAll('[data-solid]').forEach(b=>b.classList.toggle('on', b.dataset.solid===key));
 
+  document.getElementById('parabolaPreset').classList.toggle('hidden-block',key!=='cone');
   // 棱数滑杆只对棱柱 / 棱锥有意义，其余立体整块隐藏，不留灰掉的控件
   const prismatic = (key==='prism'||key==='pyramid');
   document.getElementById('faceWrap').classList.toggle('hidden-block', !prismatic);
@@ -342,6 +353,12 @@ function setSolid(key, resetPlane=true){
   refresh();
 }
 
+function solidName(){
+  if(solid.key==='prism') return '正'+cnNum(solid.faceN)+'棱柱';
+  if(solid.key==='pyramid') return '正'+cnNum(solid.faceN)+'棱锥';
+  return BASE[solid.key].name;
+}
+
 function refresh(){
   if(!solid) return;
   const plane = planeOf();
@@ -349,13 +366,10 @@ function refresh(){
 
   // 标题
   const base=BASE[solid.key];
-  let name=base.name, meta=`${solid.nv} 个顶点 · ${solid.ne} 条棱 · ${solid.nf} 个面`;
-  if(solid.key==='prism'){
-    name=`正${cnNum(solid.faceN)}棱柱`;
-    meta=`${solid.nv} 个顶点 · ${solid.ne} 条棱 · ${solid.nf} 个面 · 底面${polyName(solid.faceN)}`;
-  } else if(solid.key==='pyramid'){
-    name=`正${cnNum(solid.faceN)}棱锥`;
-    meta=`${solid.nv} 个顶点 · ${solid.ne} 条棱 · ${solid.nf} 个面 · 底面${polyName(solid.faceN)}`;
+  const name=solidName();
+  let meta=`${solid.nv} 个顶点 · ${solid.ne} 条棱 · ${solid.nf} 个面`;
+  if(solid.key==='prism' || solid.key==='pyramid'){
+    meta+=' · 底面'+polyName(solid.faceN);
   } else if(solid.key==='cylinder'){
     meta=`曲面 · 半径 ${CYL.r} · 高 ${2*CYL.h} · 按高度求交`;
   } else if(solid.key==='cone'){
@@ -390,7 +404,8 @@ function refresh(){
   document.getElementById('eqLine').textContent =
     `${n[0].toFixed(2)}x + ${n[1].toFixed(2)}y + ${n[2].toFixed(2)}z = ${plane.d.toFixed(2)}`;
 
-  document.getElementById('footNote').textContent=!hasSection ? cls.rule
+  document.getElementById('footNote').textContent=section.pts.length===1 ? '实心点可见，空心点被挡。'
+    : !hasSection ? cls.rule
     : section.circle ? '圆的面积和周长按半径精确计算。'
     : section.curve ? '按曲线采样点与端面弦估算面积和周长。'
     : '按截面顶点计算边长、周长和面积。';
@@ -515,13 +530,19 @@ document.querySelectorAll('#viewSeg button').forEach(b=>{
 ['tilt','azim','off'].forEach(id=>{
   const el=document.getElementById(id);
   el.addEventListener('input',()=>{
-    if(id==='tilt') state.tilt=+el.value;
+    if(id==='tilt') state.tilt=Math.round(el.value*10)/10;
     if(id==='azim') state.azim=+el.value;
     if(id==='off') state.off=+el.value;
     syncSliders();
     refresh();
   });
 });
+
+document.getElementById('parabolaPreset').onclick=()=>{
+  Object.assign(state,{pivot:0,off:0,tilt:parabolaTilt});
+  syncSliders();
+  refresh();
+};
 
 document.getElementById('pivotSel').addEventListener('change',e=>setPivot(+e.target.value));
 
@@ -607,6 +628,8 @@ document.getElementById('btnResetAll').onclick=()=>{
   setCompare(false);
   camSegSet('iso');
   if(state.mode==='pierce'){
+    state.fullLines=false;
+    document.getElementById('fullLines').checked=false;
     Object.assign(pipe,PIPE_DEFAULTS);
     PIPE_A.r=savedMainR=DEFAULT_BORE;
     setPipeType(pipe.type);
@@ -623,11 +646,15 @@ window.addEventListener('keydown',e=>{
 document.getElementById('saveBtn').onclick=addSaved;
 
 /* 主循环 */
-let last=performance.now();
+let last=performance.now(), autoRemainder=0;
 function loop(t){
   const dt=Math.min(50,t-last); last=t;
   if(state.auto && state.mode==='section' && !document.getElementById('modal').classList.contains('show') && !projectionDialog.open){
-    state.azim=(state.azim+dt*0.02)%360;
+    // 只累计不足一个滑杆步长的时间，求解、显示与存档共用同一角度。
+    autoRemainder+=dt;
+    const ticks=Math.floor(autoRemainder/5);
+    autoRemainder-=ticks*5;
+    state.azim=(Math.round(state.azim*10)+ticks)%3600/10;
     syncSliders();
     refresh();
   }

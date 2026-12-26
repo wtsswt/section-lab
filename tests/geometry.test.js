@@ -228,3 +228,78 @@ test('同轴球：主、左视的内壁交圆各投影一次，等径相切只�
     }
   }
 });
+
+test('R3-01/02：端面极点和擦切弦按实际几何独立计数',()=>{
+  for(const z of [-.85,.85]){
+    const pole=intersect('sphere',.70,0,z);
+    assert.equal(pole.isolated.length,1);
+    near(pole.isolated[0][2],Math.sign(z)*1.55);
+    assert.equal(intersect('sphere',.70,0,z,.52).isolated.length,0);
+    for(const e of [0,.01,.15]){
+      const {curves}=intersect('cylinder',.70,e,z);
+      assert.equal(curves.filter(c=>c.closed).length,2);
+      assert.equal(curves.filter(c=>!c.closed && c.tangent).length,1);
+      assert.equal(curves.length,3);
+    }
+  }
+  assert.equal(intersect('sphere',1.55).isolated.length,2);
+  assert.equal(intersect('cylinder',.70,0,.85,.52).curves.filter(c=>c.tangent).length,2);
+});
+
+test('R3-04/05：端面投影补齐，简图和完整隐藏轮廓分开核验',()=>{
+  let project=projectPipes({type:'cone',R:1.90},0);
+  for(const edges of [true,false]){
+    const caps=project(left,edges).hidden.filter(({pts})=>
+      pts.every(p=>Math.abs(Math.abs(p[2])-1.55)<1e-7));
+    assert.equal(caps.length,2);
+    for(const {pts} of caps) assert.ok(Math.abs(Math.abs(pts.at(-1)[1]-pts[0][1])-.286241)<1e-5);
+  }
+  project=projectPipes({R:.60,r:.37});
+  const inBore=run=>run.owner==='B' && run.pts.some(([x,y])=>Math.hypot(x,y)<.52);
+  assert.ok(!project(top).hiddenEdges.some(inBore));
+  assert.ok(project(top,true,true).hiddenEdges.some(inBore));
+  project=projectPipes({R:1.2,z0:-.85},0);
+  const chords=project(top,true,true).hidden;
+  assert.equal(chords.length,2);
+  for(const {pts} of chords) near(Math.abs(pts.at(-1)[0]-pts[0][0]),2*Math.sqrt(.05));
+});
+
+test('R3-06：正对管口关闭棱线时，投影总弧长与几何并集一致',()=>{
+  const project=projectPipes({R:.60,r:.37});
+  for(const [dir,expected] of [[top,4*Math.asin(.60)+2*Math.PI*.52],[left,2*Math.PI*(.60+.37)]]){
+    for(const sign of [-1,1]){
+      const runs=project(dir.map(x=>x*sign),false);
+      let length=0;
+      for(const {pts} of runs.hidden) for(let i=1;i<pts.length;i++){
+        length+=Math.hypot(...pts[i].map((v,j)=>dir[j]?0:v-pts[i-1][j]));
+      }
+      assert.equal(runs.visible.length,0);
+      assert.ok(Math.abs(length-expected)<.0001);
+    }
+  }
+});
+
+test('R3-08：固定 φ=h=0，正方体的 901 档倾角只有两端是正方形',()=>{
+  for(let i=0;i<=900;i++){
+    const sec=cut('cube',i/10);
+    assert.equal(sec.name==='正四边形',i===0 || i===900,'θ='+i/10);
+  }
+});
+
+test('R3-09/10：临界倾角可区分相邻截面，真形辅助线长度、中心、垂直性一致',()=>{
+  const critical=Math.atan2(2.14,1.06)/rad;
+  for(const [tilt,pattern] of [[63.6,/椭圆/],[critical,/抛物线/],[63.7,/双曲线/]]){
+    assert.match(cut('cone',tilt).name,pattern);
+  }
+  for(const sec of [cut('cone',42),cut('cone',critical),cut('cylinder',89.9,.1)]){
+    const {major,minor}=sec.axes;
+    const delta=({guide:[a,b]})=>[b[0]-a[0],b[1]-a[1]];
+    const u=delta(major),v=delta(minor);
+    near(Math.hypot(...u),major.len);
+    near(Math.hypot(...v),minor.len);
+    near(u[0]*v[0]+u[1]*v[1],0);
+    for(const j of [0,1]){
+      near(major.guide[0][j]+major.guide[1][j],minor.guide[0][j]+minor.guide[1][j]);
+    }
+  }
+});

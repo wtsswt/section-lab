@@ -86,10 +86,15 @@ function principalAxes(p2){
       if(t<mn){ mn=t; pmn=q; }
       if(t>mx){ mx=t; pmx=q; }
     }
-    return {len:mx-mn,pmin:pmn,pmax:pmx};
+    return {len:mx-mn,pmin:pmn,pmax:pmx,dir,mid:(mx+mn)/2};
   };
   const e1=ext(d1), e2=ext(d2);
   const [A,B] = e1.len>=e2.len ? [e1,e2] : [e2,e1];
+  // 极值点未必在同一条轴线上。以外接矩形的中心绘制两条正交跨距。
+  const center=[cx,cy].map((v,i)=>v+A.mid*A.dir[i]+B.mid*B.dir[i]);
+  for(const axis of [A,B]){
+    axis.guide=[-1,1].map(sign=>center.map((v,i)=>v+sign*axis.dir[i]*axis.len/2));
+  }
   return {cx,cy, major:A, minor:B};
 }
 
@@ -104,7 +109,8 @@ function polyInfo(sec){
   }
   const lmin=Math.min(...lens), lmax=Math.max(...lens);
   const amin=Math.min(...angs), amax=Math.max(...angs);
-  const regular=(lmax-lmin)/Math.max(lmax,1e-6)<0.002 && (amax-amin)<0.2;
+  // 正多边形判定只消除计算误差，不按界面显示的小数位取整。
+  const regular=lmax-lmin<1e-8*lmax && amax-amin<1e-6;
   return {regular, lmin, lmax, amin, amax, ang:angs.reduce((s,v)=>s+v,0)/n};
 }
 
@@ -148,10 +154,15 @@ function classifySection(solid, {n,d}, sec){
     return {name,rule,size};
   }
   const info=polyInfo(sec);
+  const range=(a,b,precision)=>{
+    if(Math.abs(a-b)<1e-8) return a.toFixed(precision);
+    while(precision<6 && a.toFixed(precision)===b.toFixed(precision)) precision++;
+    return a.toFixed(precision)+'–'+b.toFixed(precision);
+  };
   return {name:(info.regular?'正':'')+polyName(count),
     rule:'截面有 '+count+' 个顶点，均位于立体的棱上。',
     size:info.regular ? '边长 '+fmt(info.lmin)+' · 内角 '+info.ang.toFixed(1)+'°'
-      : '边长 '+fmt(info.lmin)+'–'+fmt(info.lmax)+' · 内角 '+info.amin.toFixed(1)+'°–'+info.amax.toFixed(1)+'°'};
+      : '边长 '+range(info.lmin,info.lmax,2)+' · 内角 '+range(info.amin,info.amax,1)+'°'};
 }
 
 function polySection(solid, {n,d}, O, u, w){

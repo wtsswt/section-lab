@@ -228,8 +228,24 @@ function strokeIntersection(ctx,visible,compact=false){
   ctx.restore();
 }
 
+// 可见接触点实心，被挡的接触点空心。图纸与两种交线模式共用。
+function drawContact(ctx,{x,y},radius,blocked,sheet=false){
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x,y,radius,0,TAU);
+  ctx.fillStyle=blocked?(sheet?'#f8f5ec':palette.board):(sheet?'#946719':palette.cut);
+  ctx.fill();
+  if(blocked){
+    ctx.setLineDash([]);
+    ctx.lineWidth=1.5;
+    ctx.strokeStyle=sheet?'#8c5136':palette.hidden;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawPipeLines(ctx,toEye,project,compact,edges,features){
-  const runs=projectionRuns(toEye,edges);
+  const runs=projectionRuns(toEye,edges,state.fullLines);
   ctx.save();
   ctx.lineJoin='round';
   function paint(group){
@@ -258,9 +274,7 @@ function drawPipeLines(ctx,toEye,project,compact,edges,features){
   paint('visible');
   ctx.setLineDash([]);
   for(const p of pipeContacts){
-    const q=project(p);
-    ctx.beginPath(); ctx.arc(q.x,q.y,compact?2.5:4,0,TAU);
-    ctx.fillStyle=palette.cut; ctx.fill();
+    drawContact(ctx,project(p),compact?2.5:4,rayBlocked(p,toEye));
   }
   if(features){
     for(const {p} of pipeFeat){
@@ -325,9 +339,38 @@ function paintBallLayer(key, center, R, cam){
   g.strokeStyle=hexA(palette.cross,.34); g.lineWidth=1.2; g.stroke();
 }
 
+// 沿任意屏幕方向计算两实体投影的并集范围，圆锥取锥顶和底圆两端。
+function pipeExtent([x,y,z]){
+  const main=PIPE_A.H*Math.abs(z)+PIPE_A.R*Math.hypot(x,y);
+  const center=pipe.e*y+pipe.z0*z;
+  const axial=pipe.L*x, radial=pipe.R*Math.hypot(y,z);
+  let lo,hi;
+  if(pipe.type==='cone'){
+    lo=Math.min(-axial,axial-radial);
+    hi=Math.max(-axial,axial+radial);
+  }else{
+    hi=pipe.type==='sphere'?pipe.R:Math.abs(axial)+radial;
+    lo=-hi;
+  }
+  return [Math.min(-main,center+lo),Math.max(main,center+hi)];
+}
+
+function makePierceCam(){
+  const cam=makeCam(W,H,true);
+  const [left,right]=pipeExtent(cam.r), [bottom,top]=pipeExtent(cam.u);
+  const upper=document.querySelector('.stage-head').offsetHeight;
+  const lower=document.getElementById('viewSeg').offsetTop-10;
+  // 只约束初始比例，保留滚轮和双指主动放大的能力。
+  const fit=Math.min((W-28)/(right-left),Math.max(1,lower-upper)/(top-bottom));
+  cam.focal=Math.min(cam.focal,fit*CAM_PRESETS.iso.dist/state.dist);
+  cam.cx=W/2-(left+right)*cam.focal/2;
+  cam.cy=(upper+lower+(top+bottom)*cam.focal)/2;
+  return cam;
+}
+
 function renderPierce(ctx){
   // 相贯用正交投影：透视会给沿轴向伸展的从体带来近大远小，圆柱看着像圆台
-  const cam=makeCam(W,H,true);
+  const cam=makePierceCam();
   // 转动视角时先降网格密度，松手后再补一帧满精度，手机上也跟得上
   const lo = fastRender ? 0.55 : 1;
   // 主体上被从体占住的面片裁掉（挖孔），否则不透明的壁会把从体整个盖住，看不出"穿墙"。
@@ -638,7 +681,7 @@ function render(){
   }
 
   // —— 截面
-  if(section && section.pts.length){
+  if(section && section.pts.length>1){
     const sp = section.pts.map(p=>proj(cam,p));
     ctx.beginPath();
     sp.forEach((p,k)=>k?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
@@ -686,6 +729,10 @@ function render(){
     ctx.fillText('P', q.x+8, q.y-8);
   }
 
+  if(section?.pts.length===1){
+    const p=section.pts[0];
+    drawContact(ctx,proj(cam,p),3.5,insideSec(V.add(p,V.mul(vd,.002))));
+  }
   drawAxis(ctx,cam);
   ctx.restore();
 }
@@ -716,23 +763,14 @@ function drawThumb(){
   for(let x=0.5;x<w;x+=18){ tctx.beginPath(); tctx.moveTo(x,0); tctx.lineTo(x,h); tctx.stroke(); }
   for(let y=0.5;y<h;y+=18){ tctx.beginPath(); tctx.moveTo(0,y); tctx.lineTo(w,y); tctx.stroke(); }
 
-  if(!section || section.pts.length<3){
-    tctx.fillStyle=hexA(palette.edge,.5);
-    tctx.font='11px ui-monospace,Menlo,monospace';
-    tctx.textAlign='center';
-    tctx.fillText(lastCls?.name || '无截面', w/2, h/2);
-    return;
-  }
-
-  // 各截面使用自己的平面基，居中后按同一比例绘制。
-  const current=centerShape(section.p2);
+  // 无面积截面时仍保留对比参考，避免以空数组计算包围盒。
+  const current=section?.pts.length>=3 ? centerShape(section.p2) : null;
   const reference=state.compare && compareSec ? centerShape(compareSec.p2) : null;
-  const pad=14;
-  const scale=Math.min((w-2*pad)/Math.max(current.width,reference?.width||0,EPS),
-                       (h-2*pad)/Math.max(current.height,reference?.height||0,EPS));
-  const cx=w/2, cy=h/2;
+  const pad=14, plotHeight=!current && reference?h-20:h;
+  const scale=Math.min((w-2*pad)/Math.max(current?.width||0,reference?.width||0,EPS),
+                       (plotHeight-2*pad)/Math.max(current?.height||0,reference?.height||0,EPS));
+  const cx=w/2, cy=plotHeight/2;
   const map=(x,y,shape=current)=>[cx+(x-shape.mx)*scale,cy-(y-shape.my)*scale];
-  const {xs,ys}=current;
   if(reference){
     tctx.save();
     tctx.setLineDash([3,4]);
@@ -746,6 +784,15 @@ function drawThumb(){
     tctx.restore();
   }
 
+  if(!current){
+    tctx.fillStyle=palette.secondary;
+    tctx.font='12px system-ui';
+    tctx.textAlign='center';
+    const label=lastCls?.name || '无截面';
+    tctx.fillText(reference?label+' · 虚线为参考截面':label,w/2,reference?h-8:h/2);
+    return;
+  }
+  const {xs,ys}=current;
   tctx.beginPath();
   xs.forEach((x,i)=>{
     const [px,py]=map(x,ys[i]);
@@ -769,10 +816,10 @@ function drawThumb(){
     tctx.setLineDash([3,3]);
     tctx.strokeStyle=hexA(palette.cut,.45);
     tctx.lineWidth=1;
-    line(ax.major.pmax, ax.major.pmin);
-    line(ax.minor.pmax, ax.minor.pmin);
+    line(...ax.major.guide);
+    line(...ax.minor.guide);
     tctx.restore();
-    for(const q of [ax.major.pmax, ax.major.pmin, ax.minor.pmax, ax.minor.pmin]){
+    for(const q of [...ax.major.guide,...ax.minor.guide]){
       const [px,py]=map(q[0],q[1]);
       tctx.beginPath(); tctx.arc(px,py,2.9,0,Math.PI*2);
       tctx.fillStyle=hexA(palette.board,.75); tctx.fill();

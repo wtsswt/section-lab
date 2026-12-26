@@ -164,7 +164,100 @@ def exercise(page):
         assert not js('projectionDialog.open')
     print('双空心管视角、画布配色热切换及三视图缩放通过')
 
-    for width, height in [(390,844), (844,390), (768,1024), (1440,900)]:
+    # 第三轮。复查显示取舍与 UI 真实操作路径。
+    click('#fullLines')
+    assert js("state.fullLines && projectionRuns([0,0,1],true,true).hiddenEdges.length>4")
+    click('#btnResetAll')
+    assert js("!state.fullLines && !fullLines.checked")
+    slider('mainR', 0)
+    click('[data-pipe=sphere]')
+    slider('pipeR', .70)
+    slider('pipeZ', .85)
+    assert label('pcName') == '点接触' and label('pcSize') == '接触点 1'
+    slider('pipeZ', 0)
+    slider('pipeE', .20)
+    slider('pipeR', .80)
+    assert js("""pipeContacts.length===1 && rayBlocked(pipeContacts[0],[0,0,1])
+        && !rayBlocked(pipeContacts[0],[0,1,0])""")
+    print('R3-01/05/07 端面接触、完整轮廓与接触点遮挡通过')
+
+    page.set_viewport_size(dict(width=1280,height=720))
+    click('[data-pipe=cone]')
+    slider('pipeR', 2.4)
+    slider('pipeZ', .85)
+    slider('pipeE', .60)
+    for preset in ('left','front','top','iso'):
+        click('[data-cam='+preset+']')
+        page.wait_for_function('!camFly')
+        assert js("""()=>{
+          const cam=makePierceCam();
+          const margin=document.querySelector('.stage-head').offsetHeight;
+          const maxY=document.getElementById('viewSeg').offsetTop;
+          const inFrame=p=>{
+            const {x,y}=proj(cam,p);
+            return x>0 && x<W && y>=margin-.01 && y<maxY;
+          };
+          return profileLines(V.mul(cam.f,-1)).every(({at,steps})=>{
+            for(let i=0;i<=steps;i++) if(!inFrame(at(i/steps))) return false;
+            return true;
+          });
+        }"""), preset
+    page.set_viewport_size(dict(width=844,height=390))
+    click('#pipeRight .expand')
+    for _ in range(2):
+        assert js("projectionDialog.scrollHeight===projectionDialog.clientHeight")
+        click('#zoomProjection')
+    click('#closeProjection')
+    print('R3-11/15 大尺寸圆锥与横屏弹窗通过')
+
+    page.set_viewport_size(dict(width=1440,height=900))
+    click('[data-mode=section]')
+    click('[data-solid=cylinder]')
+    slider('tilt', 0)
+    # 俯视图的截面圆与可见轮廓重合，不再叠加颜色跳变的虚线。
+    assert js("""()=>[false,true].every(sheet=>{
+      const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d');
+      canvas.width=canvas.height=200;
+      drawSectionProjection(ctx,([x,y])=>({x:100+90*x,y:100+90*y}),[0,0,1],sheet);
+      const pixels=ctx.getImageData(0,0,200,200).data;
+      for(let i=3;i<pixels.length;i+=4) if(pixels[i]>50) return false;
+      return true;
+    })""")
+    click('[data-solid=cone]')
+    click('#parabolaPreset')
+    assert label('secName').startswith('抛物线')
+    click('#saveBtn')
+    slider('tilt', 63.7)
+    assert label('secName').startswith('双曲线')
+    click('[data-i="2"]')
+    assert label('secName').startswith('抛物线')
+    click('#btnAuto')
+    page.wait_for_function('state.azim!==28')
+    click('#btnAuto')
+    click('#saveBtn')
+    assert js("""+azim.value===state.azim && vAzim.textContent===state.azim+'°'
+        && saved.at(-1).azim===state.azim""")
+    print('R3-03/09/13 圆柱俯视、临界倾角读档和方位同步通过')
+
+    click('[data-solid=cube]')
+    slider('tilt', 0)
+    click('#btnCompare')
+    slider('off', 1)
+    assert js("""state.compare && section.pts.length===0 && (() => {
+      const data=tctx.getImageData(0,0,thumb.width,thumb.height/2).data;
+      return data.some((v,i)=>i%4===3 && v>80);
+    })()""")
+    click('#btnCompare')
+    for key,n,name in [('prism',3,'正三棱柱'),('pyramid',9,'正九棱锥')]:
+        click('[data-solid='+key+']')
+        slider('faces',n)
+        click('#btnSheet')
+        click('#btnSheetPng')
+        assert js('names.at(-1)') == '三视图-'+name+'.png'
+        click('#btnCloseModal')
+    print('R3-12/14 空截面对比参考与图纸命名通过')
+
+    for width, height in [(320,568), (390,844), (844,390), (768,1024), (1024,768), (1280,720), (1440,900)]:
         page.set_viewport_size(dict(width=width, height=height))
         for mode in ('section','pierce'):
             click('[data-mode='+mode+']')

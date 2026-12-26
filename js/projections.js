@@ -108,7 +108,7 @@ function secBox(){
 function insideSec(p){
   if(!solid) return false;
   const k=solid.key;
-  if(k==='cylinder') return Math.abs(p[2])<=CYL.h && p[0]*p[0]+p[1]*p[1]<=CYL.r*CYL.r;
+  if(k==='cylinder') return Math.abs(p[2])<=CYL.h && p[0]*p[0]+p[1]*p[1]<=CYL.r*CYL.r+EPS;
   if(k==='sphere')   return p[0]*p[0]+p[1]*p[1]+p[2]*p[2]<=SPH.R*SPH.R;
   if(k==='cone'){
     const t=(CONE.apex-p[2])/CONE.H;
@@ -129,9 +129,9 @@ function drawSectionProjection(ctx,project,toEye,sheet){
   const visible=p=>!insideSec(V.add(p,V.mul(toEye,0.002)));
   ctx.save();
   if(pts.length===1){
-    const {x,y}=projected[0];
-    ctx.beginPath(); ctx.arc(x,y,2.5,0,TAU);
-    ctx.fillStyle=sheet?'#946719':palette.cut; ctx.fill();
+    drawContact(ctx,projected[0],2.5,!visible(pts[0]),sheet);
+    ctx.restore();
+    return;
   }
   if(!sheet && pts.length>2){
     ctx.beginPath();
@@ -139,8 +139,15 @@ function drawSectionProjection(ctx,project,toEye,sheet){
     ctx.closePath();
     ctx.fillStyle=hexA(palette.cut,.12); ctx.fill();
   }
+  const axialCylinder=solid.key==='cylinder' && Math.hypot(toEye[0],toEye[1])<EPS;
   const flags=pts.map((p,i)=>{
     const next=pts[(i+1)%pts.length];
+    // 沿轴看时，柱壁上的圆弧和近端圆边重合。保留可见圆边，端面弦独立判定。
+    if(axialCylinder && section.curve){
+      const capChord=section.truncated && Math.abs(p[2]-next[2])<EPS &&
+        Math.abs(Math.abs(p[2])-CYL.h)<EPS;
+      if(!capChord && Math.min(p[2]*toEye[2],next[2]*toEye[2])<CYL.h-EPS) return null;
+    }
     // 曲线的弦中点落在实体内部，沿曲线使用表面采样点判定。
     return visible(section.curve?p:V.mul(V.add(p,next),0.5));
   });
@@ -247,7 +254,7 @@ function drawSheet(){
   ctx.textAlign='right';
   ctx.font='11px ui-monospace,monospace';
   ctx.fillStyle='rgba(51,50,43,.55)';
-  ctx.fillText(`立体  ${BASE[state.type].name}   ${BASE[state.type].en}`, W-M-40, M+56);
+  ctx.fillText(`立体  ${solidName()}   ${BASE[state.type].en}`, W-M-40, M+56);
   ctx.fillText(`等比缩放   截面 ${lastCls?.name || "—"}`, W-M-40, M+76);
 
   /* —— 布局与比例 —— */
@@ -375,7 +382,7 @@ function drawSheet(){
   ctx.textAlign='left';
   ctx.fillStyle='#2c2c26';
   ctx.font='600 16px "PingFang SC",sans-serif';
-  ctx.fillText(BASE[state.type].name, tx+16, ty+33);
+  ctx.fillText(solidName(), tx+16, ty+33);
   ctx.textAlign='right';
   ctx.font='9px ui-monospace,monospace';
   ctx.fillStyle='rgba(44,44,38,.45)';
@@ -385,7 +392,7 @@ function drawSheet(){
   const pad2=n=>String(n).padStart(2,'0');
   const dateStr=`${now.getFullYear()}-${pad2(now.getMonth()+1)}-${pad2(now.getDate())}`;
   const cells=[
-    ['立体 / SOLID', BASE[state.type].name],
+    ['立体 / SOLID', solidName()],
     ['比例 / SCALE', '自适应'],
     ['图号 / NO.', 'SL-'+pad2(++sheetSeq)],
     ['日期 / DATE', dateStr]
@@ -421,7 +428,7 @@ document.getElementById('modal').addEventListener('click',e=>{
 });
 document.getElementById('btnSheetPng').onclick=()=>{
   const a=document.createElement('a');
-  a.download=`三视图-${BASE[state.type].name}.png`;
+  a.download=`三视图-${solidName()}.png`;
   a.href=sheet.toDataURL('image/png');
   a.click();
 };

@@ -74,6 +74,8 @@ var _hmt = _hmt || [];
           <p id="offsetHint">法向由倾角 θ 与方位 φ 决定，h 是归一化偏移，沿法向的实际位移为 1.575h。</p>
         </div>
 
+        <button class="ghost-btn hidden-block" id="parabolaPreset" title="过原点，截平面平行于一条母线">抛物线临界截面</button>
+
         <div class="sec-head"><h3>旋转点</h3><span>PIVOT</span></div>
         <div class="pivot-row">
           <select id="pivotSel" aria-label="旋转点"></select>
@@ -163,7 +165,7 @@ var _hmt = _hmt || [];
     </div>
     <div class="pb-item">
       <div class="cap"><span>方位 φ</span><b id="vAzim">45°</b></div>
-      <input type="range" id="azim" aria-label="方位" min="0" max="360" step="1" value="45">
+      <input type="range" id="azim" aria-label="方位" min="0" max="360" step="0.1" value="45">
     </div>
     <div class="pb-item">
       <div class="cap"><span>偏移 h</span><b id="vOff">0.00</b></div>
@@ -180,7 +182,7 @@ var _hmt = _hmt || [];
       <div class="sec-head"><h3>截面视图</h3><span>SECTION VIEW</span></div>
       <div class="section-card">
         <div class="sc-head">
-          <h4 id="secName">正六边形</h4>
+          <h4 id="secName">六边形</h4>
           <span class="live" id="secLive">LIVE</span>
         </div>
         <canvas id="thumb"></canvas>
@@ -194,9 +196,9 @@ var _hmt = _hmt || [];
       </div>
 
       <div class="crit">
-        <div class="c-head"><span>截交线判型</span><b id="critName">正六边形</b></div>
+        <div class="c-head"><span>截交线判型</span><b id="critName">六边形</b></div>
         <p id="critRule">截平面与 6 个面相交</p>
-        <p class="size" id="critSize">边长 0.71 · 内角 120.0°</p>
+        <p class="size" id="critSize">—</p>
       </div>
       </div>
 
@@ -227,6 +229,7 @@ var _hmt = _hmt || [];
 
         <div class="sec-head"><h3>三视图</h3><button class="expand" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>放大</button></div>
         <div class="ortho-card"><canvas id="ortho"></canvas></div>
+        <label class="full-lines"><input type="checkbox" id="fullLines">显示交叉区隐藏轮廓和端面弦</label>
         <div class="line-key"><span>可见相贯线</span><span>被挡相贯线</span></div>
       </div>
 

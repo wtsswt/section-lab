@@ -118,7 +118,7 @@ function profileLines(v){
 
 // 轮廓和相贯线分开处理。直母线被另一管挡住时在交叉处断开，
 // 避免在孔腔内重新起笔，形成多余的直线虚框。自身遮挡的孔壁仍用虚线。
-function profileGroup({owner,generator},p,v,top){
+function profileGroup({owner,generator},p,v,top,full){
   const main=owner==='A';
   if(main?insideB(p):insideMain(p)){
     // 正对主体端面时，近端圆边被切掉的部分仍有背面圆边与壁面交线投影。
@@ -126,16 +126,16 @@ function profileGroup({owner,generator},p,v,top){
   }
   if(!rayBlocked(p,v)) return 'visibleEdges';
   // 侧看端面时，隐藏的圆边积聚成直线，不再画一条断面虚线。
-  if(main && !generator && Math.abs(v[2])<EPS) return null;
+  if(!full && main && !generator && Math.abs(v[2])<EPS) return null;
   const blockedByOther=main?crossBlocks:mainBlocks;
-  if(generator && blockedByOther(p,v,true)) return null;
+  if(!full && generator && blockedByOther(p,v,true)) return null;
   return 'hiddenEdges';
 }
 
 // 在参数曲线上细化轮廓切换点。直接取圆弧的弦中点会使其落进实体内。
-function splitProfile(path,v,top,runs){
+function splitProfile(path,v,top,runs,full){
   const {owner,at,steps}=path;
-  const groupAt=t=>profileGroup(path,at(t),v,top);
+  const groupAt=t=>profileGroup(path,at(t),v,top,full);
   let group=groupAt(.5/steps), pts=[at(0)];
   for(let i=1;i<steps;i++){
     const next=groupAt((i+.5)/steps);
@@ -163,22 +163,114 @@ function splitProfile(path,v,top,runs){
   }
 }
 
-function projectionRuns(v,edges=true){
+// 正对管口且关闭棱线时，各层交线都投在同心圆上。按半径合并极角区间，
+// 避免不同起点的虚线彼此填满。这里只构造投影，空间曲线及支数保持不变。
+function axialArcs(top){
+  const circles=new Map();
+  const angle=top ? ([x,y])=>Math.atan2(y,x) : ([,y,z])=>Math.atan2(z-pipe.z0,y-pipe.e);
+  for(const {pts,mIn,cap,Rc} of pipeParts){
+    if(cap) continue; // 俯视另画端面，横管轴向看圆柱端面弦积聚为点
+    const r=top?(mIn?PIPE_A.r:PIPE_A.R):Rc;
+    if(!circles.has(r)) circles.set(r,[]);
+    const spans=circles.get(r);
+    let prev=angle(pts[0]), lo=prev, hi=prev;
+    for(let i=1;i<pts.length;i++){
+      const t=angle(pts[i]);
+      prev=t+TAU*Math.round((prev-t)/TAU);
+      lo=Math.min(lo,prev);
+      hi=Math.max(hi,prev);
+    }
+    const start=(lo%TAU+TAU)%TAU, end=start+hi-lo;
+    spans.push([start,Math.min(end,TAU)]);
+    if(end>TAU) spans.push([0,end-TAU]);
+  }
+  const arcs=[];
+  for(const [r,spans] of circles){
+    const merged=[];
+    for(const [lo,hi] of spans.sort((a,b)=>a[0]-b[0])){
+      const last=merged.at(-1);
+      if(last && lo<=last[1]+EPS) last[1]=Math.max(last[1],hi);
+      else merged.push([lo,hi]);
+    }
+    // 0 和 2π 属于同一个接缝。
+    if(merged.length>1 && merged[0][0]<EPS && merged.at(-1)[1]>TAU-EPS){
+      merged[0][0]=merged.pop()[0]-TAU;
+    }
+    for(const [lo,hi] of merged){
+      if(hi-lo<EPS) continue;
+      const n=Math.ceil((hi-lo)*64);
+      const pts=Array.from({length:n+1},(_,i)=>{
+        const a=lo+(hi-lo)*i/n, u=r*Math.cos(a), w=r*Math.sin(a);
+        return top?[u,w,0]:[0,pipe.e+u,pipe.z0+w];
+      });
+      arcs.push({pts});
+    }
+  }
+  return arcs;
+}
+
+// 端面侧看时投影为水平线段。仅在确有可见端边重合时让位给端边。
+function addCapLines(runs,parts,v,full){
+  const u=([x,y])=>v[1]*x-v[0]*y;
+  for(const z of [-PIPE_A.H,PIPE_A.H]){
+    const spans=[];
+    function add(pts,group){
+      const xs=pts.map(u);
+      spans.push({lo:Math.min(...xs),hi:Math.max(...xs),group});
+    }
+    for(const {pts,owner} of runs.visibleEdges){
+      if(owner==='A' && pts.every(p=>Math.abs(p[2]-z)<EPS)) add(pts,'edge');
+    }
+    for(const {pts,cap} of parts){
+      if(cap!==Math.sign(z)) continue;
+      let start=0, hidden=rayBlocked(pts[0],v);
+      for(let i=1;i<pts.length;i++){
+        const next=rayBlocked(pts[i],v);
+        if(next===hidden && i<pts.length-1) continue;
+        if(!hidden || full || pipe.type!=='cylinder'){
+          add(pts.slice(start,i+1),hidden?'hidden':'visible');
+        }
+        start=i;
+        hidden=next;
+      }
+    }
+    const cuts=uniqueCuts(spans.flatMap(s=>[s.lo,s.hi]));
+    const at=x=>[v[1]*x,-v[0]*x,z];
+    let run=null;
+    for(let i=1;i<cuts.length;i++){
+      const mid=(cuts[i-1]+cuts[i])/2;
+      const groups=spans.filter(s=>s.lo<=mid && mid<=s.hi).map(s=>s.group);
+      if(!groups.length || groups.includes('edge')){ run=null; continue; }
+      const group=groups.includes('visible')?'visible':'hidden';
+      if(run?.group!==group){
+        run={group,pts:[at(cuts[i-1])]};
+        runs[group].push(run);
+      }
+      run.pts.push(at(cuts[i]));
+    }
+  }
+}
+
+function projectionRuns(v,edges=true,full=false){
   const runs={hiddenEdges:[],visibleEdges:[],hidden:[],visible:[]};
   const [dx,dy,dz]=v;
   const front=Math.hypot(dx,dz)<EPS;
   const top=Math.hypot(dx,dy)<EPS;
   const left=Math.hypot(dy,dz)<EPS;
   if(edges){
-    for(const path of profileLines(v)) splitProfile(path,v,top,runs);
+    for(const path of profileLines(v)) splitProfile(path,v,top,runs,full);
   }
+
+  const crossEnd=left && pipe.type==='cylinder';
+  if(!edges && (top || crossEnd)) runs.hidden.push(...axialArcs(top));
+  if(crossEnd) return runs;
+  const side=Math.abs(dz)<EPS;
+  if(side && pipeParts.some(p=>p.cap)) addCapLines(runs,pipeParts,v,full);
 
   // 关于视平面对称的两段投影完全重合。只描近侧，避免两段虚线叠成实线。
   const symmetric=(front && !pipe.e) || (left && pipe.type==='sphere');
   for(const {pts,cap} of pipeParts){
-    if(edges && top && !cap) continue; // 主体壁面交线与端面内外圆重合
-    if(edges && left && pipe.type==='cylinder') continue; // 从体管口同理
-    if(cap && Math.abs(dz)<EPS && edges) continue; // 侧看端面时由端边表达
+    if((top && !cap) || (side && cap)) continue;
     let run=null;
     for(let i=1;i<pts.length;i++){
       const a=pts[i-1], b=pts[i];
@@ -187,8 +279,8 @@ function projectionRuns(v,edges=true){
         continue;
       }
       const hidden=rayBlocked(a,v);
-      // 圆柱与端面相交的弦参与求解和计数，只标出可见弦。
-      if(hidden && cap && pipe.type==='cylinder'){
+      // 简图略去隐藏直弦，完整模式保留。
+      if(!full && hidden && cap && pipe.type==='cylinder'){
         run=null;
         continue;
       }

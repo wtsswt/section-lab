@@ -108,7 +108,7 @@ function sidePaths(main,cross,r,R,contacts){
 }
 
 // 端面交线由同一组柱壁端点裁剪。圆柱给出平行弦，球给出圆弧，圆锥给出双曲线弧。
-function capPaths(main,cross,R,z,ends){
+function capPaths(main,cross,R,z,ends,contacts){
   const {type,e,z0,L}=cross;
   const dz=z-z0, h2=R*R-dz*dz;
   if(h2 < -EPS) return [];
@@ -122,7 +122,12 @@ function capPaths(main,cross,R,z,ends){
     paths.push(...sampleIntervals(uniqueCuts(params),t=>inside(at(t)),at,64));
   }
   if(type==='sphere'){
-    if(h<EPS || (e===0 && (Math.abs(h-main.R)<EPS || Math.abs(h-main.r)<EPS))) return [];
+    if(!h){
+      const pole=[0,e,z];
+      if(inside(pole)) contacts.push(pole);
+      return [];
+    }
+    if(e===0 && (Math.abs(h-main.R)<EPS || Math.abs(h-main.r)<EPS)) return [];
     trace(t=>[h*Math.cos(t),e+h*Math.sin(t),z],
       [0,TAU,...ends.map(([x,y])=>(Math.atan2(y-e,x)+TAU)%TAU)]);
   } else if(type==='cone'){
@@ -170,15 +175,21 @@ function intersectSolids(main,cross){
   const radii=cross.type==='cylinder' && cross.r>0 ? [cross.R,cross.r] : [cross.R];
   for(const R of radii){
     const parts=[];
-    const add=(paths,mIn,cap=0)=>{
-      for(const pts of paths) parts.push({pts,mIn,cap,cIn:R!==cross.R,Rc:R});
+    const add=(paths,mIn,cap=0,tangent=false)=>{
+      for(const pts of paths){
+        const part={pts,mIn,cap,cIn:R!==cross.R,Rc:R,tangent};
+        // 擦切弦的端点可位于闭环中间或采样起点，不能据此把它接入闭环。
+        if(tangent) curves.push({...part,pieces:[part],closed:false});
+        else parts.push(part);
+      }
     };
     for(const r of [main.R,main.r].filter(Boolean)){
       add(sidePaths(main,cross,r,R,contacts),r!==main.R);
     }
     for(const z of [-main.H,main.H]){
       const ends=parts.flatMap(c=>[c.pts[0],c.pts.at(-1)]).filter(p=>Math.abs(p[2]-z)<EPS);
-      add(capPaths(main,cross,R,z,ends),false,Math.sign(z));
+      const tangent=cross.type==='cylinder' && Math.abs(Math.abs(z-cross.z0)-R)<EPS;
+      add(capPaths(main,cross,R,z,ends,contacts),false,Math.sign(z),tangent);
     }
     curves.push(...joinPaths(parts));
   }
@@ -213,12 +224,13 @@ function classifyPierce(){
   const heights=pipeCurves.flatMap(c=>c.pts.map(p=>p[2]));
   const range=[Math.min(...heights),Math.max(...heights)].map(z=>z.toFixed(2)).join(' ~ ');
   const size='支数 '+n+' · z 范围 '+range;
+  const extra=pipeContacts.length?'另有孤立接触点 '+pipeContacts.length+' 个。':'';
   const count=n===2?'两':cnNum(n);
   if(pipe.type==='sphere' && !pipe.e){
     const levels=pipeCurves.map(c=>c.pts[0][2]).sort((a,b)=>a-b);
     const tangent=[PIPE_A.R,PIPE_A.r].includes(pipe.R);
     return {name:count+'个圆'+(tangent?'（含相切圆）':''),size,
-      rule:'同轴交圆的高度 z = '+levels.map(v=>v.toFixed(2)).join('、')+'。',
+      rule:'同轴交圆的高度 z = '+levels.map(v=>v.toFixed(2)).join('、')+'。'+extra,
       note:'柱壁交圆满足 z = z₀ ± √(R₂² − ρ²)，ρ 为柱壁半径。相切时两圆重合，超出柱高时改求端面交圆。'};
   }
   if(!caps && !hollowMain() && !hollowCross() && pipe.type==='cylinder' && !pipe.e && pipe.R===PIPE_A.R){
@@ -232,8 +244,10 @@ function classifyPierce(){
   const info=['主体与'+type+'相贯',position];
   if(hollowMain()) info.push('涉及主体内壁 '+walls+' 支');
   if(hollowCross()) info.push('涉及从体内壁 '+inner+' 支');
-  if(pipeContacts.length) info.push('另有孤立接触点 '+pipeContacts.length+' 个');
-  return {name:count+'条'+(pipeCurves.every(c=>c.closed)?'闭合':'')+'曲线',size,
-    rule:info.join('，')+'。',
-    note:caps?'交线到达主体端面，沿端面交线继续连接。':'先找出最高点、最低点与轮廓转向点，再按所在壁面连接。'};
+  const chords=pipeCurves.filter(c=>c.tangent).length;
+  const name=chords ? (n-chords)+' 条曲线和 '+chords+' 条接触线段'
+    : count+'条'+(pipeCurves.every(c=>c.closed)?'闭合':'')+'曲线';
+  return {name,size,
+    rule:info.join('，')+'。'+extra,
+    note:chords?'端面擦切形成 '+chords+' 条接触线段，各单独计一支。':caps?'交线到达主体端面，沿端面交线继续连接。':'先找出最高点、最低点与轮廓转向点，再按所在壁面连接。'};
 }
