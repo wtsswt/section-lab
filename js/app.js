@@ -1,0 +1,640 @@
+'use strict';
+
+/* 状态 */
+const OFFSET_SCALE=1.575;
+const state = {
+  type:'cube', faces:6, mode:'section',
+  tilt:54.7, azim:45, off:0,
+  pivot:0,                       // 旋转点在 pivotList() 里的序号，0 = 立体中心
+  yaw:52, pitch:21, dist:6.4,
+  showEdges:true, showPlane:true,
+  auto:false, compare:false
+};
+let solid = null, section = null, lastCls = null;
+let compareSec = null;
+let saved = [];
+let dirty = true;
+let fastRender = false;   // 拖拽中：降低网格密度
+const markDirty = ()=>{ dirty = true; };
+/* ---------------- 旋转点 ----------------
+   平面不再绕"自己在中轴上的那个点"转，而是绕立体的一个顶点转：
+   θ、φ 只改姿态，平面始终咬着这个点，h 再从它沿法向量量出距离。
+   这样"过顶点的截平面慢慢倒下去、截面由小三角形长成六边形"才看得见。 */
+let pivotCache = null;
+
+function pivotList(){
+  if(pivotCache) return pivotCache;
+  const L = [{label:'中心 · 原点', tag:'CENTER', p:[0,0,0]}];
+  if(!solid){ pivotCache=L; return L; }
+
+  if(solid.key==='cone'){
+    L.push({label:'锥顶', tag:'APEX', p:[0,0,CONE.apex]});
+    L.push({label:'底心', tag:'BASE', p:[0,0,-CONE.h]});
+    for(let i=0;i<4;i++){
+      const a=i*Math.PI/2;
+      L.push({label:`底圆 ${i*90}°`, tag:'RIM', p:[CONE.r*Math.cos(a),CONE.r*Math.sin(a),-CONE.h]});
+    }
+  } else if(solid.key==='cylinder'){
+    L.push({label:'上底心', tag:'TOP', p:[0,0,CYL.h]});
+    L.push({label:'下底心', tag:'BOT', p:[0,0,-CYL.h]});
+    for(const z of [CYL.h,-CYL.h]){
+      const pre = z>0 ? '上底圆' : '下底圆';
+      for(let i=0;i<4;i++){
+        const a=i*Math.PI/2;
+        L.push({label:`${pre} ${i*90}°`, tag:'RIM', p:[CYL.r*Math.cos(a),CYL.r*Math.sin(a),z]});
+      }
+    }
+  } else if(solid.key==='sphere'){
+    L.push({label:'球顶 +Z', tag:'POLE', p:[0,0,SPH.R]});
+    L.push({label:'球底 −Z', tag:'POLE', p:[0,0,-SPH.R]});
+    L.push({label:'+X 极点', tag:'POLE', p:[SPH.R,0,0]});
+    L.push({label:'−X 极点', tag:'POLE', p:[-SPH.R,0,0]});
+    L.push({label:'+Y 极点', tag:'POLE', p:[0,SPH.R,0]});
+    L.push({label:'−Y 极点', tag:'POLE', p:[0,-SPH.R,0]});
+  } else {
+    // 多面体：去重后的真顶点，按 z 从高到低、同高按方位角排，编号 V1…Vn
+    const uniq = [];
+    for(const p of solid.verts){
+      if(uniq.some(q=>Math.hypot(q[0]-p[0],q[1]-p[1],q[2]-p[2])<1e-4)) continue;
+      uniq.push(p);
+    }
+    uniq.sort((a,b)=> b[2]-a[2] || Math.atan2(a[1],a[0])-Math.atan2(b[1],b[0]));
+    uniq.forEach((p,i)=>L.push({label:`顶点 V${i+1}`, tag:'VERTEX', p}));
+  }
+  pivotCache=L;
+  return L;
+}
+function invalidatePivots(){ pivotCache=null; }
+
+function pivotOf(){
+  const L=pivotList();
+  return L[clamp(Math.round(state.pivot)||0,0,L.length-1)];
+}
+
+function planeNormal(){
+  const th = state.tilt*DEG, ph = state.azim*DEG;
+  return [Math.sin(th)*Math.cos(ph), Math.sin(th)*Math.sin(ph), Math.cos(th)];
+}
+
+function planeOf(){
+  const n = planeNormal();
+  const P = pivotOf().p;
+  return {n,d:V.dot(n,P)+state.off*OFFSET_SCALE,P};
+}
+function refreshPierce(){
+  solvePierce();
+  document.querySelectorAll('[data-pipe]').forEach(b=>{
+    b.classList.toggle('on', b.dataset.pipe===pipe.type);
+  });
+  const cls=classifyPierce();
+  document.getElementById('pcName').textContent=cls.name;
+  document.getElementById('pcRule').textContent=cls.rule;
+  document.getElementById('pcSize').textContent=cls.size;
+  document.getElementById('pcNote').textContent=cls.note;
+
+  document.getElementById('pcBranches').textContent=pipeCurves.length;
+  let zmin=Infinity,zmax=-Infinity,total=0;
+  for(const c of pipeCurves) for(const p of c.pts){ if(p[2]<zmin)zmin=p[2]; if(p[2]>zmax)zmax=p[2]; total++; }
+  document.getElementById('pcSpan').textContent=pipeCurves.length?(zmax-zmin).toFixed(2):'—';
+  document.getElementById('pcPts').textContent=total||'—';
+
+  const geo = pipe.type==='sphere' ? '球' : pipe.type==='cone' ? '圆锥'
+            : hollowCross() ? '空心圆柱' : '圆柱';
+  const main = hollowMain() ? '空心圆柱' : '圆柱';
+  document.getElementById('shapeName').textContent=`${main} ∩ ${geo}`;
+  const kMain = hollowMain() ? 'TUBE' : 'CYLINDER';
+  const kCross = pipe.type==='sphere' ? 'SPHERE' : pipe.type==='cone' ? 'CONE'
+               : hollowCross() ? 'TUBE' : 'CYLINDER';
+  document.getElementById('shapeKicker').textContent = `INTERSECTION · ${kMain} × ${kCross}`;
+  const wall = hollowMain()
+    ? ` · 内孔 r₁ ${PIPE_A.r.toFixed(2)} · 壁厚 ${(PIPE_A.R-PIPE_A.r).toFixed(2)}` : '';
+  const wall2 = hollowCross()
+    ? ` · 从体内孔 r₂ ${pipe.r.toFixed(2)} · 壁厚 ${(pipe.R-pipe.r).toFixed(2)}` : '';
+  document.getElementById('shapeMeta').textContent =
+    `主体 R₁ ${PIPE_A.R.toFixed(2)}${wall} · 从体 R₂ ${pipe.R.toFixed(2)}${wall2} · z₀ ${pipe.z0.toFixed(2)} · e ${pipe.e.toFixed(2)}`;
+
+  drawOrtho();
+  markDirty();
+}
+/* UI 构建 */
+const ICONS = {
+  cube:'<path d="M12 3.2 20 7.4v9.2L12 20.8 4 16.6V7.4z"/><path d="M4.3 7.6 12 11.6l7.7-4"/><path d="M12 11.6v9"/>',
+  tetra:'<path d="M12 3.6 20.4 18H3.6z"/><path d="M12 3.6v8.2M3.9 17.6l8.1-5.8M20.1 17.6 12 11.8"/>',
+  octa:'<path d="M12 3 20 12l-8 9-8-9z"/><path d="M4 12h16M12 3v18"/>',
+  dodeca:'<path d="M12 3.2 20.2 8.9 17.4 18.4H6.6L3.8 8.9z"/><path d="M12 3.2v6.3M20.2 8.9 12 9.5M6.6 18.4 12 9.5M17.4 18.4 12 9.5M3.8 8.9 12 9.5"/>',
+  icosa:'<path d="M12 3.4 20.4 17.6H3.6z"/><path d="M7.6 9.4h8.8M12 3.4l-3.4 6M12 3.4l3.4 6M3.6 17.6l4-8.2M20.4 17.6l-4-8.2M8.4 17.6 7.6 9.4M15.6 17.6l.8-8.2"/>',
+  cylinder:'<ellipse cx="12" cy="7" rx="7.2" ry="3"/><path d="M4.8 7v10c0 1.66 3.22 3 7.2 3s7.2-1.34 7.2-3V7"/>',
+  cone:'<path d="M12 3.4 20 18.4M12 3.4 4 18.4"/><ellipse cx="12" cy="18.4" rx="8" ry="3"/>',
+  sphere:'<circle cx="12" cy="12" r="8.4"/><ellipse cx="12" cy="12" rx="8.4" ry="3.1"/><path d="M12 3.6c-4 4-4 12.8 0 16.8M12 3.6c4 4 4 12.8 0 16.8"/>',
+  prism:'<path d="M8 4.4h8l3.6 3.3-3.6 3.3H8L4.4 7.7z"/><path d="M4.4 7.7v7.9l3.6 3.2h8l3.6-3.2V7.7"/><path d="M8 11v7.8M16 11v7.8"/>',
+  pyramid:'<path d="M12 3.4 3.6 15.9 12 20.6l8.4-4.7z"/><path d="M3.6 15.9h16.8M12 3.4v17.2"/>'
+};
+const ORDER = ['cube','tetra','octa','dodeca','icosa','cylinder','cone','sphere','prism','pyramid'];
+
+function buildUI(){
+  const fill=(box,keys)=>{
+    box.innerHTML = keys.map(k=>`
+      <button class="solid-btn${state.type===k?' on':''}" data-solid="${k}">
+        ${k==='cube'?'<span class="badge-rec">推荐</span>':''}
+        <svg viewBox="0 0 24 24">${ICONS[k]}</svg>
+        <i>${BASE[k].name}</i>
+      </button>`).join('');
+  };
+  fill(document.getElementById('solidGrid'), ORDER);
+
+  document.querySelectorAll('[data-solid]').forEach(b=>{
+    b.onclick=()=>{ setSolid(b.dataset.solid); };
+  });
+}
+
+function syncSliders(){
+  document.getElementById('tilt').value=state.tilt;
+  document.getElementById('azim').value=state.azim;
+  document.getElementById('off').value=state.off;
+  document.getElementById('vTilt').textContent=state.tilt.toFixed(1)+'°';
+  document.getElementById('vAzim').textContent=Math.round(state.azim)+'°';
+  document.getElementById('vOff').textContent=state.off.toFixed(2);
+  document.getElementById('faces').value=state.faces;
+  document.getElementById('faceVal').textContent=state.faces;
+  syncPivotUI();
+}
+
+/* ---------- 旋转点下拉 ---------- */
+function buildPivotUI(){
+  const sel=document.getElementById('pivotSel');
+  if(!sel) return;
+  const L=pivotList();
+  state.pivot=clamp(Math.round(state.pivot)||0,0,L.length-1);
+  sel.innerHTML=L.map((o,i)=>`<option value="${i}">${o.label}</option>`).join('');
+  sel.value=String(state.pivot);
+  syncPivotUI();
+}
+function syncPivotUI(){
+  const sel=document.getElementById('pivotSel');
+  if(!sel) return;
+  const L=pivotList();
+  const i=clamp(Math.round(state.pivot)||0,0,L.length-1);
+  if(sel.options.length!==L.length) buildPivotUI();
+  if(sel.value!==String(i)) sel.value=String(i);
+  const o=L[i], p=o.p;
+  document.getElementById('pivotName').innerHTML=`<i class="pivot-tag">${o.tag}</i>`;
+  document.getElementById('pivotVal').textContent=`P (${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)})`;
+  document.getElementById('pivotHint').textContent = i===0
+    ? '平面绕原点旋转。选择旋转点 P 后，h = 0 时平面通过 P。'
+    : '平面绕 P 旋转。h = 0 时平面经过 P，交集可为点、线段或有面积的截面。';
+}
+function setPivot(i){
+  const L=pivotList();
+  state.pivot=clamp(i,0,L.length-1);
+  if(state.pivot!==0){
+    // 先按两个方向各试一版，取截面积小的那个：
+    // 凸体上"朝里挪"没有统一方向，只有比一比才知道哪边贴着这个顶点。
+    let best=null, bestA=Infinity;
+    for(const o of [-0.12,0.12]){
+      state.off=o;
+      const s=solveSection(solid, planeOf());
+      if(s.pts.length>2 && s.area<bestA){ bestA=s.area; best=o; }
+    }
+    state.off = best!==null ? best : 0;
+  } else state.off=0;
+  syncSliders();
+  refresh();
+  markDirty();
+}
+
+/* 状态刷新 */
+/* ---------- 相贯线面板 ---------- */
+function buildPipeUI(){
+  const box=document.getElementById('pipeGrid');
+  box.innerHTML = [['cylinder','圆柱'],['cone','圆锥'],['sphere','球']].map(([k,label])=>`
+    <button class="solid-btn${pipe.type===k?' on':''}" data-pipe="${k}">
+      <svg viewBox="0 0 24 24">${ICONS[k]}</svg>
+      <i>${label}</i>
+    </button>`).join('');
+  box.querySelectorAll('.solid-btn').forEach(b=>{
+    b.classList.toggle('on', b.dataset.pipe===pipe.type);
+    b.onclick=()=>setPipeType(b.dataset.pipe);
+  });
+
+  document.getElementById('modeSeg').querySelectorAll('button').forEach(b=>{
+    b.onclick=()=>switchMode(b.dataset.mode);
+  });
+
+  ['mainR','pipeR','pipeInner','pipeZ','pipeE'].forEach(id=>{
+    const el=document.getElementById(id);
+    el.addEventListener('input',()=>{
+      if(id==='mainR') PIPE_A.r=Math.min(+el.value, PIPE_A.R-0.05);
+      if(id==='pipeR'){ pipe.R=+el.value; syncCrossLimit(); }
+      if(id==='pipeInner') pipe.r=+el.value;
+      if(id==='pipeZ') pipe.z0=+el.value;
+      if(id==='pipeE') pipe.e=+el.value;
+      syncPipeVals();
+      refreshPierce();
+    });
+  });
+  syncCrossLimit();
+  syncPipeVals();
+}
+
+/* 从体内孔半径必须小于外半径：滑杆上限跟着 R₂ 走，R₂ 调小时把 r₂ 一起压下来，
+   否则会得到壁厚为零甚至为负的管子。 */
+function crossInnerMax(){ return Math.max(0.10, +(pipe.R-0.06).toFixed(2)); }
+function syncCrossLimit(){
+  const el=document.getElementById('pipeInner');
+  if(!el) return;
+  el.max=crossInnerMax();
+  if(pipe.r>crossInnerMax()) pipe.r=crossInnerMax();
+  el.value=pipe.r;
+}
+
+function syncPipeVals(){
+  document.getElementById('pipeE').value=pipe.e;
+  document.getElementById('pipeZ').value=pipe.z0;
+  document.getElementById('mainR').value=PIPE_A.r;
+  document.getElementById('mainRVal').textContent=PIPE_A.r.toFixed(2);
+  document.getElementById('mainWallVal').textContent=(PIPE_A.R-PIPE_A.r).toFixed(2);
+  document.getElementById('mainShapeName').textContent = pipe.type==='cone' ? '实心圆柱'
+    : hollowMain() ? '纵向空心圆柱' : '实心圆柱';
+  document.getElementById('mainInnerWrap').classList.toggle('hidden-block', pipe.type==='cone');
+  document.getElementById('pipeRVal').textContent=pipe.R.toFixed(2);
+  document.getElementById('pipeZVal').textContent=pipe.z0.toFixed(2);
+  document.getElementById('pipeEVal').textContent=pipe.e.toFixed(2);
+  const rc=Math.min(pipe.r, crossInnerMax());
+  document.getElementById('pipeInnerVal').textContent=rc.toFixed(2);
+  document.getElementById('pipeWallVal').textContent=(pipe.R-rc).toFixed(2);
+  document.getElementById('crossInnerWrap').classList.toggle('hidden-block', pipe.type!=='cylinder');
+}
+
+function setPipeType(t){
+  const prev=pipe.type;
+  if(t==='cone' && prev!=='cone') savedMainR=PIPE_A.r;   // 换回圆柱时把主体的空心半径还回去
+  pipe.type=t;
+  pipe.R = t==='sphere' ? 1.25 : t==='cone' ? 1.90 : PIPE_DEFAULTS.R;
+  const rEl=document.getElementById('pipeR');
+  rEl.max = t==='cone' ? 2.40 : 1.55;      // 圆锥又细又长，底圆要更大才能穿透主体
+  rEl.value=pipe.R;
+  // 圆锥只与实心主体相贯：锥面与圆筒内壁那一组不在这里做
+  if(t==='cone'){ PIPE_A.r=0; document.getElementById('mainR').value=0; }
+  else if(prev==='cone'){ PIPE_A.r=savedMainR; document.getElementById('mainR').value=PIPE_A.r; }
+  document.getElementById('pipeGrid').querySelectorAll('.solid-btn').forEach(b=>{
+    b.classList.toggle('on', b.dataset.pipe===t);
+  });
+  document.getElementById('pipeHint').textContent =
+    t==='sphere' ? '球心在 (0, e, z₀)。球与柱壁的交线由半径和偏距决定，靠近端面时还需考虑高度。'
+    : t==='cone' ? '锥顶在 x = −L 一侧、底圆在 x = +L：R₂ 是底圆半径，锥面沿 +X 方向变粗；主体此时按实心圆柱计算。'
+    : '从体轴线沿 x 方向，与主体轴线在 z₀ 高度相交；e ≠ 0 时两轴线错开。把从体空心半径 r₂ 调大，它也成为一根圆筒。';
+  syncCrossLimit();
+  syncPipeVals();
+  refreshPierce();
+}
+
+function switchMode(m){
+  state.mode=m;
+  const sec = (m==='section');
+  document.getElementById('modeSeg').querySelectorAll('button').forEach(b=>{
+    b.classList.toggle('on', b.dataset.mode===m);
+  });
+  document.getElementById('solidWrap').classList.toggle('hidden-block', !sec);
+  document.getElementById('planeWrap').classList.toggle('hidden-block', !sec);
+  document.getElementById('pipePanel').classList.toggle('hidden-block', sec);
+  document.getElementById('secViewWrap').classList.toggle('hidden-block', !sec);
+  document.getElementById('secOrthoWrap').classList.toggle('hidden-block', !sec);
+  document.getElementById('secStoreWrap').classList.toggle('hidden-block', !sec);
+  document.getElementById('pipeRight').classList.toggle('hidden-block', sec);
+  document.getElementById('btnCompare').classList.toggle('hidden-block', !sec);
+  const bar=document.querySelector('.plane-bar');
+  if(bar) bar.classList.toggle('hidden-block', !sec);
+  const chipPlane=document.querySelector('[data-toggle="plane"]');
+  if(chipPlane) chipPlane.classList.toggle('hidden-block', !sec);
+
+  if(sec){ syncSliders(); refresh(); }
+  else refreshPierce();
+  resize();
+  markDirty();
+}
+
+function setSolid(key, resetPlane=true){
+  state.type=key;
+  solid = buildSolid(key, state.faces);
+  invalidatePivots();
+  if(resetPlane) state.pivot=0;
+  buildPivotUI();
+  document.querySelectorAll('[data-solid]').forEach(b=>b.classList.toggle('on', b.dataset.solid===key));
+
+  // 棱数滑杆只对棱柱 / 棱锥有意义，其余立体整块隐藏，不留灰掉的控件
+  const prismatic = (key==='prism'||key==='pyramid');
+  document.getElementById('faceWrap').classList.toggle('hidden-block', !prismatic);
+
+  if(resetPlane){
+    if(key==='cube'){ state.tilt=54.7; state.azim=45; state.off=0; }
+    else if(key==='sphere'){ state.tilt=90; state.azim=0; state.off=0; }
+    else { state.tilt=42; state.azim=28; state.off=0; }
+  }
+  syncSliders();
+  refresh();
+}
+
+function refresh(){
+  if(!solid) return;
+  const plane = planeOf();
+  section = solveSection(solid, plane);
+
+  // 标题
+  const base=BASE[solid.key];
+  let name=base.name, meta=`${solid.nv} 个顶点 · ${solid.ne} 条棱 · ${solid.nf} 个面`;
+  if(solid.key==='prism'){
+    name=`正${cnNum(solid.faceN)}棱柱`;
+    meta=`${solid.nv} 个顶点 · ${solid.ne} 条棱 · ${solid.nf} 个面 · 底面${polyName(solid.faceN)}`;
+  } else if(solid.key==='pyramid'){
+    name=`正${cnNum(solid.faceN)}棱锥`;
+    meta=`${solid.nv} 个顶点 · ${solid.ne} 条棱 · ${solid.nf} 个面 · 底面${polyName(solid.faceN)}`;
+  } else if(solid.key==='cylinder'){
+    meta=`曲面 · 半径 ${CYL.r} · 高 ${2*CYL.h} · 按高度求交`;
+  } else if(solid.key==='cone'){
+    meta=`曲面 · 底半径 ${CONE.r} · 高 ${CONE.H} · 按高度求交`;
+  } else if(solid.key==='sphere'){
+    meta=`曲面 · 半径 ${SPH.R} · 非退化截面为圆`;
+  }
+  document.getElementById('shapeName').textContent=name;
+  document.getElementById('shapeKicker').textContent=base.kicker;
+  document.getElementById('shapeMeta').textContent=meta;
+
+  const hasSection = section.pts.length>2;
+  const cls = classifySection(solid, plane, section);
+  document.getElementById('secName').textContent = cls.name;
+  document.getElementById('secLive').textContent = hasSection?'LIVE':'IDLE';
+  document.getElementById('secLive').classList.toggle('idle',!hasSection);
+  document.getElementById('stPerimeter').textContent = hasSection?section.perim.toFixed(2):'—';
+  document.getElementById('stArea').textContent = hasSection?section.area.toFixed(2):'—';
+  document.getElementById('stVerts').textContent = hasSection?(section.curve?'—':section.pts.length):'—';
+  lastCls = cls;
+  document.getElementById('critName').textContent = cls.name;
+  document.getElementById('critRule').textContent = cls.rule;
+  document.getElementById('critSize').textContent = cls.size;
+
+  // 平面法向提示
+  const n = plane.n;
+  const nrm = `n = (${n[0].toFixed(2)}, ${n[1].toFixed(2)}, ${n[2].toFixed(2)})`;
+  document.getElementById('thumbTag').textContent = nrm;
+
+  document.getElementById('offsetHint').textContent =
+    `归一化偏移 h，沿法向实际移动 ${OFFSET_SCALE}h = ${(state.off*OFFSET_SCALE).toFixed(4)}。`;
+  document.getElementById('eqLine').textContent =
+    `${n[0].toFixed(2)}x + ${n[1].toFixed(2)}y + ${n[2].toFixed(2)}z = ${plane.d.toFixed(2)}`;
+
+  document.getElementById('footNote').textContent=!hasSection ? cls.rule
+    : section.circle ? '圆的面积和周长按半径精确计算。'
+    : section.curve ? '按曲线采样点与端面弦估算面积和周长。'
+    : '按截面顶点计算边长、周长和面积。';
+  document.getElementById('saveBtn').disabled=!hasSection;
+  document.getElementById('btnCompare').disabled=!hasSection && !state.compare;
+  drawThumb();
+  drawOrthoSec();
+  markDirty();
+}
+
+/* 交互 */
+let drag=null;
+const pointers=new Map();
+let pinch=null, tap=null, lastTap=0;
+
+function resetView(){
+  camSegSet('iso');
+  flyTo(CAM_PRESETS.iso, 320);
+}
+
+view.addEventListener('pointerdown',e=>{
+  view.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pointers.size===2){
+    const [a,b]=[...pointers.values()];
+    pinch={len:Math.hypot(a.x-b.x,a.y-b.y)||1, dist:state.dist};
+    drag=null; tap=null;
+  }else if(pointers.size===1){
+    drag={x:e.clientX,y:e.clientY};
+    tap={x:e.clientX,y:e.clientY,t:Date.now(),moved:false};
+  }
+});
+view.addEventListener('pointermove',e=>{
+  if(!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pinch && pointers.size>=2){
+    const [a,b]=[...pointers.values()];
+    const len=Math.hypot(a.x-b.x,a.y-b.y)||1;
+    stopFly();
+    state.dist = clamp(pinch.dist*pinch.len/len, 3.4, 12);
+    markDirty();
+    return;
+  }
+  if(!drag) return;
+  const dx=e.clientX-drag.x, dy=e.clientY-drag.y;
+  if(tap && Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>10) tap.moved=true;
+  drag={x:e.clientX,y:e.clientY};
+  stopFly();
+  fastRender = state.mode==='pierce';
+  state.yaw += dx*0.42;
+  state.pitch = clamp(state.pitch - dy*0.36,-90,90);
+  camSegSet(null);            // 手动转过之后就不属于任何预设视角了
+  markDirty();
+});
+function endPointer(e){
+  pointers.delete(e.pointerId);
+  if(pointers.size<2) pinch=null;
+  if(pointers.size===1){ const p=[...pointers.values()][0]; drag={x:p.x,y:p.y}; }
+  else if(pointers.size===0){
+    drag=null;
+    // 双击 / 双指点按：复位视角（触摸端没有可靠 dblclick）
+    if(fastRender){ fastRender=false; markDirty(); }
+    if(tap && !tap.moved && Date.now()-tap.t<300){
+      const now=Date.now();
+      if(now-lastTap<340) { resetView(); lastTap=0; }
+      else lastTap=now;
+    }
+    tap=null;
+  }
+}
+view.addEventListener('pointerup',endPointer);
+view.addEventListener('pointercancel',endPointer);
+view.addEventListener('dblclick',resetView);
+view.addEventListener('wheel',e=>{
+  e.preventDefault();
+  stopFly();
+  state.dist = clamp(state.dist + Math.sign(e.deltaY)*0.32, 3.4, 12);
+  markDirty();
+},{passive:false});
+
+document.querySelectorAll('.chip[data-toggle]').forEach(c=>{
+  c.onclick=()=>{
+    const k=c.dataset.toggle;
+    if(k==='edges'){ state.showEdges=!state.showEdges; c.classList.toggle('on',state.showEdges); }
+    if(k==='plane'){ state.showPlane=!state.showPlane; c.classList.toggle('on',state.showPlane); }
+    markDirty();
+  };
+});
+
+document.getElementById('btnAuto').onclick=function(){
+  state.auto=!state.auto;
+  this.classList.toggle('on',state.auto);
+  if(state.auto) markDirty();
+};
+
+/* 视角：主视 / 俯视 / 左视 / 立体。都是真的把 3D 相机转过去，所以任何时候
+   接着拖都能从当前方向继续转，不会从"平面图"跳回立体。
+   立体同时是复位：角度和缩放一起回默认，因此不再单设「复位视角」按钮。 */
+/* 国标（第一角）把 +X 定在物体的左向、+Y 定在前向、+Z 定在上向，整页统一按这套走：
+   主视从前方（+Y 一侧）看，画面里 X 指向左、Z 指向上、Y 垂直纸面朝观察者；
+   俯视从上往下看，X 仍向左、Y 向下（前方）；
+   左视从左侧（+X 一侧）看，Y 向右（前方）、Z 向上。
+   三个预设只改 yaw/pitch，世界坐标本身不变，所以平面方程、判型、统计都不受影响。 */
+const CAM_PRESETS={
+  front:{yaw:90, pitch:0},
+  top:  {yaw:90, pitch:90},
+  left: {yaw:0,  pitch:0},
+  iso:  {yaw:52,  pitch:21, dist:6.4}    // 带 dist 的才算复位，其余只改角度
+};
+
+function camSegSet(mode){
+  document.querySelectorAll('#viewSeg button').forEach(b=>b.classList.toggle('on',b.dataset.cam===mode));
+}
+document.querySelectorAll('#viewSeg button').forEach(b=>{
+  b.onclick=()=>{
+    const k=b.dataset.cam;
+    camSegSet(k);
+    flyTo(CAM_PRESETS[k]||CAM_PRESETS.iso);
+  };
+});
+
+['tilt','azim','off'].forEach(id=>{
+  const el=document.getElementById(id);
+  el.addEventListener('input',()=>{
+    if(id==='tilt') state.tilt=+el.value;
+    if(id==='azim') state.azim=+el.value;
+    if(id==='off') state.off=+el.value;
+    syncSliders();
+    refresh();
+  });
+});
+
+document.getElementById('pivotSel').addEventListener('change',e=>setPivot(+e.target.value));
+
+document.getElementById('faces').addEventListener('input',e=>{
+  state.faces=+e.target.value;
+  document.getElementById('faceVal').textContent=state.faces;
+  solid=buildSolid(state.type,state.faces);
+  invalidatePivots();
+  state.pivot=0;
+  buildPivotUI();
+  refresh();
+});
+
+/* 对比 */
+function setCompare(enabled){
+  state.compare=enabled;
+  compareSec=enabled ? {pts:section.pts,p2:section.p2} : null;
+  const btn=document.getElementById('btnCompare');
+  btn.classList.toggle('on',enabled);
+  btn.textContent=enabled ? '取消对比' : '对比截面';
+  btn.disabled=!enabled && section.pts.length<3;
+  drawThumb();
+  markDirty();
+}
+document.getElementById('btnCompare').onclick=()=>setCompare(!state.compare);
+
+/* 剖面存储 */
+function addSaved(){
+  if(!section || section.pts.length<3) return;
+  if(saved.length>=8) saved.shift();
+  saved.push({
+    name:lastCls.name, faces:state.faces, pivot:state.pivot,
+    perim:section.perim, area:section.area, n:section.pts.length,
+    tilt:state.tilt, azim:state.azim, off:state.off, type:state.type
+  });
+  renderSaved();
+}
+function renderSaved(){
+  const box=document.getElementById('savedList');
+  document.getElementById('savedCount').textContent=`${saved.length} / 8`;
+  if(!saved.length){
+    box.innerHTML='<p class="empty-note">还没有存过截面。调整好平面后按上方「记录当前截面」。</p>';
+  } else {
+    box.innerHTML=saved.map((s,i)=>`
+      <div class="saved-item" data-i="${i}">
+        <span class="idx">${String(i+1).padStart(2,'0')}</span>
+        <span class="nm">${s.name}</span>
+        <span class="mt">A ${s.area.toFixed(2)}</span>
+        <span class="del" data-del="${i}">×</span>
+      </div>`).join('');
+  }
+  box.querySelectorAll('.saved-item').forEach(el=>{
+    el.onclick=(e)=>{
+      if(e.target.dataset.del!==undefined){
+        saved.splice(+e.target.dataset.del,1); renderSaved(); return;
+      }
+      const s=saved[+el.dataset.i];
+      state.auto=false;
+      document.getElementById('btnAuto').classList.remove('on');
+      state.faces=s.faces; state.pivot=s.pivot; state.tilt=s.tilt; state.azim=s.azim; state.off=s.off;
+      setSolid(s.type,false);
+    };
+  });
+}
+
+/* PNG 导出 */
+document.getElementById('btnPng').onclick=()=>{
+  const a=document.createElement('a');
+  render();
+  const mode=state.mode==='section'?'截面':'相贯线';
+  const label=state.mode==='section'?lastCls.name:classifyPierce().name;
+  a.download=[mode,document.getElementById('shapeName').textContent,label].join('-')+'.png';
+  a.href=view.toDataURL('image/png');
+  a.click();
+};
+
+document.getElementById('btnResetAll').onclick=()=>{
+  stopFly();
+  Object.assign(state,CAM_PRESETS.iso,{auto:false,showEdges:true,showPlane:true});
+  document.getElementById('btnAuto').classList.remove('on');
+  document.querySelectorAll('[data-toggle]').forEach(b=>b.classList.add('on'));
+  setCompare(false);
+  camSegSet('iso');
+  if(state.mode==='pierce'){
+    Object.assign(pipe,PIPE_DEFAULTS);
+    PIPE_A.r=savedMainR=DEFAULT_BORE;
+    setPipeType(pipe.type);
+  }else{
+    state.faces=6;
+    setSolid('cube');
+  }
+};
+window.addEventListener('keydown',e=>{
+  if(e.key==='Escape') document.getElementById('modal').classList.remove('show');
+  if(e.key==='r'||e.key==='R') resetView();
+});
+
+document.getElementById('saveBtn').onclick=addSaved;
+
+/* 主循环 */
+let last=performance.now();
+function loop(t){
+  const dt=Math.min(50,t-last); last=t;
+  if(state.auto && state.mode==='section' && !document.getElementById('modal').classList.contains('show')){
+    state.azim=(state.azim+dt*0.02)%360;
+    syncSliders();
+    refresh();
+  }
+  if(stepFly(t)) dirty=true;
+  if(dirty){ dirty=false; render(); }
+  requestAnimationFrame(loop);
+}
+
+/* 启动 */
+buildUI();
+buildPipeUI();
+setSolid('cube', true);
+resize();
+new ResizeObserver(()=>{ resize(); drawThumb(); }).observe(document.getElementById('stage'));
+const rightPanel=document.querySelectorAll('.app > aside.panel')[1];
+if(rightPanel) new ResizeObserver(()=>{ drawOrtho(); drawOrthoSec(); }).observe(rightPanel.querySelector('.panel-scroll'));
+window.addEventListener('resize',()=>{ resize(); drawThumb(); drawOrtho(); drawOrthoSec(); });
+renderSaved();
+requestAnimationFrame(loop);
