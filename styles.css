@@ -99,6 +99,7 @@ svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.55
 .kv span,.stat span,.c-head span,.hint,.eq-box p,.foot-note,.empty-note,.crit p { font-size:12px; line-height:1.65; color:var(--muted) }
 .hint b { font-weight:550; color:var(--secondary) }
 input[type=range] {
+  touch-action:pan-y pinch-zoom;
   --track:linear-gradient(to right,var(--accent) var(--pos),var(--strong) var(--pos));
   appearance:none; width:100%; height:36px; display:block; cursor:pointer; background:none;
 }

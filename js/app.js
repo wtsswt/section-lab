@@ -16,6 +16,21 @@ let saved = [];
 let dirty = true;
 let fastRender = false;   // 拖拽中：降低网格密度
 const markDirty = ()=>{ dirty = true; };
+// 原生滑杆和读数立即更新。连续输入只在下一次绘制前求解最新值。
+let sliderPending=false;
+let previewUntil=0;
+function flushSlider(){
+  if(!sliderPending) return;
+  sliderPending=false;
+  if(state.mode==='pierce'){
+    // 新参数立刻绘制，只有高精度的表面填色等输入停下后再补。
+    previewUntil=performance.now()+100;
+    refreshPierce();
+  }else refresh();
+}
+// 同一帧内点击保存、对比、导出或切换模式时，先提交最后一次输入。
+document.addEventListener('click',flushSlider,true);
+
 /* ---------------- 旋转点 ----------------
    平面不再绕"自己在中轴上的那个点"转，而是绕立体的一个顶点转：
    θ、φ 只改姿态，平面始终咬着这个点，h 再从它沿法向量量出距离。
@@ -155,19 +170,24 @@ function syncTracks(ids){
 }
 
 const parabolaTilt=90-CONE.alpha/DEG;
-function syncSliders(){
+function syncPlane(){
   const tilt=document.getElementById('tilt');
   const exact=state.type==='cone' && state.tilt===parabolaTilt;
-  tilt.step=exact?'any':'0.1';
+  const step=exact?'any':'0.1';
+  if(tilt.step!==step) tilt.step=step;
   tilt.value=state.tilt;
   document.getElementById('azim').value=state.azim;
   document.getElementById('off').value=state.off;
   document.getElementById('vTilt').textContent=state.tilt.toFixed(exact?6:1)+'°';
   document.getElementById('vAzim').textContent=state.azim+'°';
   document.getElementById('vOff').textContent=state.off.toFixed(2);
+  syncTracks(['tilt','azim','off']);
+}
+function syncSliders(){
+  syncPlane();
   document.getElementById('faces').value=state.faces;
   document.getElementById('faceVal').textContent=state.faces;
-  syncTracks(['faces','tilt','azim','off']);
+  syncTracks(['faces']);
   syncPivotUI();
 }
 
@@ -241,7 +261,7 @@ function buildPipeUI(){
       if(id==='pipeZ') pipe.z0=+el.value;
       if(id==='pipeE') pipe.e=+el.value;
       syncPipeVals();
-      refreshPierce();
+      sliderPending=true;
     });
   });
   document.getElementById('fullLines').onchange=e=>{
@@ -307,6 +327,7 @@ function setPipeType(t){
 }
 
 function switchMode(m){
+  previewUntil=0;
   state.mode=m;
   const sec = (m==='section');
   document.getElementById('modeSeg').querySelectorAll('button').forEach(b=>{
@@ -445,6 +466,7 @@ view.addEventListener('pointermove',e=>{
     const [a,b]=[...pointers.values()];
     const len=Math.hypot(a.x-b.x,a.y-b.y)||1;
     stopFly();
+    fastRender=state.mode==='pierce';
     state.dist = clamp(pinch.dist*pinch.len/len, 3.4, 12);
     markDirty();
     return;
@@ -531,10 +553,15 @@ document.querySelectorAll('#viewSeg button').forEach(b=>{
   const el=document.getElementById(id);
   el.addEventListener('input',()=>{
     if(id==='tilt') state.tilt=Math.round(el.value*10)/10;
-    if(id==='azim') state.azim=+el.value;
+    if(id==='azim'){
+      // 手动定位方位角时，自动旋转不能在下一帧覆盖滑杆值。
+      state.auto=false;
+      document.getElementById('btnAuto').classList.remove('on');
+      state.azim=+el.value;
+    }
     if(id==='off') state.off=+el.value;
-    syncSliders();
-    refresh();
+    syncPlane();
+    sliderPending=true;
   });
 });
 
@@ -549,12 +576,12 @@ document.getElementById('pivotSel').addEventListener('change',e=>setPivot(+e.tar
 document.getElementById('faces').addEventListener('input',e=>{
   state.faces=+e.target.value;
   document.getElementById('faceVal').textContent=state.faces;
-  syncTracks(['faces','tilt','azim','off']);
+  syncTracks(['faces']);
   solid=buildSolid(state.type,state.faces);
   invalidatePivots();
   state.pivot=0;
   buildPivotUI();
-  refresh();
+  sliderPending=true;
 });
 
 /* 对比 */
@@ -622,6 +649,7 @@ document.getElementById('btnPng').onclick=()=>{
 
 document.getElementById('btnResetAll').onclick=()=>{
   stopFly();
+  previewUntil=0;
   Object.assign(state,CAM_PRESETS.iso,{auto:false,showEdges:true,showPlane:true});
   document.getElementById('btnAuto').classList.remove('on');
   document.querySelectorAll('[data-toggle]').forEach(b=>b.classList.add('on'));
@@ -649,17 +677,22 @@ document.getElementById('saveBtn').onclick=addSaved;
 let last=performance.now(), autoRemainder=0;
 function loop(t){
   const dt=Math.min(50,t-last); last=t;
+  if(previewUntil && performance.now()>=previewUntil){
+    previewUntil=0;
+    markDirty();
+  }
   if(state.auto && state.mode==='section' && !document.getElementById('modal').classList.contains('show') && !projectionDialog.open){
     // 只累计不足一个滑杆步长的时间，求解、显示与存档共用同一角度。
     autoRemainder+=dt;
     const ticks=Math.floor(autoRemainder/5);
     autoRemainder-=ticks*5;
     state.azim=(Math.round(state.azim*10)+ticks)%3600/10;
-    syncSliders();
-    refresh();
+    syncPlane();
+    sliderPending=true;
   }
+  flushSlider();
   if(stepFly(t)) dirty=true;
-  if(dirty){ dirty=false; render(); }
+  if(dirty){ dirty=false; render(fastRender || previewUntil>0); }
   requestAnimationFrame(loop);
 }
 

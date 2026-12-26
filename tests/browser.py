@@ -8,7 +8,11 @@ from playwright.sync_api import sync_playwright
 def exercise(page):
     def slider(name, value):
         page.locator('#' + name).evaluate(
-            "(el,v)=>{el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}))}", value)
+            """async (el,v)=>{
+              el.value=v;
+              el.dispatchEvent(new Event('input',{bubbles:true}));
+              await new Promise(requestAnimationFrame);
+            }""", value)
 
     def label(name):
         return page.locator('#' + name).text_content()
@@ -88,8 +92,8 @@ def exercise(page):
     # 沿从体轴线看，渲染网格内缘到中心的投影距离应等于实际内孔半径。
     assert js("""()=>{
       const cam={eye:[5,0,0],f:[-1,0,0],r:[0,1,0],u:[0,0,1],ortho:true,cx:0,cy:0,focal:1};
-      const mesh=tubeBundle(cam,[0,0,0],[1,0,0],pipe.R,pipe.L,56,24,null,pipe.r);
-      const radii=mesh.flatMap(face=>face.pts.map(p=>Math.hypot(p.x,p.y)));
+      const mesh=tubeMesh([0,0,0],[1,0,0],pipe.R,pipe.L,56,24,null,pipe.r);
+      const radii=mesh.flatMap(face=>face.pts.map(p=>proj(cam,p)).map(p=>Math.hypot(p.x,p.y)));
       return Math.abs(Math.min(...radii)-1.49)<1e-7 && pipeCurves.some(c=>c.cIn && c.Rc===1.49);
     }""")
     assert js("""()=>{render();const before=view.toDataURL();
@@ -267,17 +271,89 @@ def exercise(page):
     print('桌面、手机横竖屏、平板布局通过')
 
 
+def exercise_sliders(page):
+    """模拟手指横向拖动。检查移动中的反馈和松手后的结果，不对机器速度作断言。"""
+    js = page.evaluate
+    cdp = page.context.new_cdp_session(page)
+
+    def drag(name):
+        el = page.locator('#' + name)
+        el.evaluate("el=>el.scrollIntoView({block:'center'})")
+        box = el.bounding_box()
+        y = box['y'] + box['height']/2
+        for i in range(9):
+            x = box['x'] + box['width']*(.5 + .05*i)
+            cdp.send('Input.dispatchTouchEvent', {
+                'type': 'touchStart' if i == 0 else 'touchMove',
+                'touchPoints': [dict(x=x, y=y)]
+            })
+        # 抬手前已经到达轨道右侧，数值不能等到 change 才更新。
+        assert el.evaluate("el=>(el.value-el.min)/(el.max-el.min)>.85")
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+
+    drag('tilt')
+    assert js("state.tilt===+tilt.value && vTilt.textContent===state.tilt.toFixed(1)+'°'")
+    page.click('#btnAuto')
+    drag('azim')
+    assert js("!state.auto && state.azim===+azim.value")
+    assert js("""()=>{
+      off.value=.1;
+      off.dispatchEvent(new Event('input',{bubbles:true}));
+      saveBtn.click();
+      return saved.at(-1).off===.1 && saved.at(-1).area===solveSection(solid,planeOf()).area;
+    }""")
+    page.click('[data-mode=pierce]')
+    drag('pipeZ')
+    assert js("pipe.z0===+pipeZ.value && pipeZVal.textContent===pipe.z0.toFixed(2)")
+    assert js("""async ()=>{
+      const solve=solvePierce;
+      let count=0;
+      solvePierce=()=>{count++;solve();};
+      try {
+        for(const value of [.3,.45,.6]){
+          pipeR.value=value;
+          pipeR.dispatchEvent(new Event('input',{bubbles:true}));
+          if(pipeRVal.textContent!==value.toFixed(2)) return false;
+        }
+        if(count!==0) return false;
+        await new Promise(requestAnimationFrame);
+        return count===1 && pipe.R===.6 && shapeMeta.textContent.includes('R₂ 0.60')
+          && previewMesh?.parts===pipeParts && pipeMesh(true)===previewMesh;
+      } finally { solvePierce=solve; }
+    }""")
+    # 下一次输入后立即导出。PNG 必须与最终静止画面完全一致。
+    js("""()=>{
+      HTMLAnchorElement.prototype.click=function(){window.exported=this.href;};
+      pipeZ.value=.28;
+      pipeZ.dispatchEvent(new Event('input',{bubbles:true}));
+      btnPng.click();
+    }""")
+    page.wait_for_function('!previewUntil && !sliderPending && !dirty')
+    assert js("""()=>{
+      return layerBuf.A.width===view.width && exported===view.toDataURL()
+        && shapeMeta.textContent.includes('z₀ 0.28');
+    }""")
+    print('触摸滑杆、自动旋转接管、同帧存档、合并求解和即时导出通过')
+
+
 if __name__ == '__main__':
     url = sys.argv[1] if len(sys.argv)>1 else (Path(__file__).resolve().parents[1]/'index.html').as_uri()
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        page = browser.new_page(color_scheme='light',viewport=dict(width=1440,height=900),accept_downloads=False)
-        page.set_default_timeout(5000)
         errors = []
-        page.on('pageerror', lambda e: errors.append(str(e)))
-        page.route('**/*',lambda route: route.continue_()
-                   if urlparse(route.request.url).netloc == urlparse(url).netloc else route.abort())
-        page.goto(url, timeout=30000)
-        exercise(page)
+
+        def run(test, width, height, **options):
+            page = browser.new_page(color_scheme='light', viewport=dict(width=width, height=height),
+                                    accept_downloads=False, **options)
+            page.set_default_timeout(5000)
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            page.route('**/*', lambda route: route.continue_()
+                       if urlparse(route.request.url).netloc == urlparse(url).netloc else route.abort())
+            page.goto(url, timeout=30000)
+            test(page)
+            page.close()
+
+        run(exercise, 1440, 900)
+        run(exercise_sliders, 390, 844, is_mobile=True, has_touch=True, device_scale_factor=2)
         assert not errors, errors
         browser.close()

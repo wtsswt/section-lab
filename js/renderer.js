@@ -80,9 +80,12 @@ function tubeFrame(axis){
    直接按面片中心跳过会留下方块状缺口（转动视角时像马赛克），这里改真裁剪。 */
 function clipPolyBy(pts, inside){
   const n=pts.length, out=[];
+  const flags=pts.map(inside);
+  if(!flags.includes(true)) return pts;
+  if(!flags.includes(false)) return out;
   for(let i=0;i<n;i++){
     const a=pts[i], b=pts[(i+1)%n];
-    const ia=inside(a), ib=inside(b);
+    const ia=flags[i], ib=flags[(i+1)%n];
     if(!ia) out.push(a);
     if(ia!==ib){
       let l=0, r=1;
@@ -98,9 +101,29 @@ function clipPolyBy(pts, inside){
   return out;
 }
 
+// 一条母线方向上相邻的格子共用端点。预览只合并连续、未裁切的共面格子，
+// 孔口附近保留逐格裁剪。静止和导出逐面排序，避免长条跨越其他面的深度。
+function addWall(faces,n,count,pairAt,holes,preview){
+  let [a,b]=pairAt(0), strip=null;
+  for(let i=1;i<=count;i++){
+    const [d,c]=pairAt(i);
+    const cell=[a,b,c,d];
+    const pts=holes ? clipPolyBy(cell,holes) : cell;
+    if(strip && pts===cell){
+      strip[2]=c;
+      strip[3]=d;
+    }else{
+      if(pts.length>=3) faces.push({pts,n});
+      strip=preview && pts===cell ? pts : null;
+    }
+    a=d;
+    b=c;
+  }
+}
+
 /* 造一段管：外壁半径 R；inner > 0 时再补一圈同轴内壁与两端环形端面，就是圆筒。
    每张面片按自己的法向着色，内壁法向朝轴线，着色天然偏暗，看得出是个孔。 */
-function tubeBundle(cam, center, axis, R, halfLen, N, nSeg, holes, inner){
+function tubeMesh(center, axis, R, halfLen, N, nSeg, holes, inner, preview){
   const {a,e1,e2}=tubeFrame(axis);
   const Ri = inner>0 ? inner : 0;
   const pt=(rad,t,s)=>{
@@ -117,18 +140,10 @@ function tubeBundle(cam, center, axis, R, halfLen, N, nSeg, holes, inner){
       const nrm=[sg*(Math.cos(tm)*e1[0]+Math.sin(tm)*e2[0]),
                  sg*(Math.cos(tm)*e1[1]+Math.sin(tm)*e2[1]),
                  sg*(Math.cos(tm)*e1[2]+Math.sin(tm)*e2[2])];
-      // 轴向再分段：否则一个面片是整条母线长的长条，挖孔会挖掉整条竖带
-      for(let k=0;k<nSeg;k++){
-        const s0=-halfLen+2*halfLen*k/nSeg, s1=-halfLen+2*halfLen*(k+1)/nSeg;
-        let poly=[pt(rad,t0,s0), pt(rad,t1,s0), pt(rad,t1,s1), pt(rad,t0,s1)];
-        if(holes){
-          poly=clipPolyBy(poly,holes);
-          if(poly.length<3) continue;
-        }
-        const P=poly.map(q=>proj(cam,q));
-        let zs=0; for(const q of P) zs+=q.z;
-        quads.push({pts:P, z:zs/P.length, n:nrm});
-      }
+      addWall(quads,nrm,nSeg,k=>{
+        const s=-halfLen+2*halfLen*k/nSeg;
+        return [pt(rad,t0,s),pt(rad,t1,s)];
+      },holes,preview);
     }
   }
 
@@ -149,9 +164,7 @@ function tubeBundle(cam, center, axis, R, halfLen, N, nSeg, holes, inner){
           poly=clipPolyBy(poly,holes);
           if(poly.length<3) continue;
         }
-        const P=poly.map(q=>proj(cam,q));
-        let zs=0; for(const q of P) zs+=q.z;
-        quads.push({pts:P, z:zs/P.length, n:nrm});
+        quads.push({pts:poly,n:nrm});
       }
     }
   }
@@ -161,7 +174,7 @@ function tubeBundle(cam, center, axis, R, halfLen, N, nSeg, holes, inner){
 /* 造一个圆锥：锥顶在 center − a·halfLen，底圆（半径 R）在 center + a·halfLen。
    锥面用二维网格铺面片，底圆补一块圆盘——正对轴线看时要能看到那块底面，
    否则锥体会像一个空心喇叭。 */
-function coneBundle(cam, center, axis, R, halfLen, N, nSeg, holes){
+function coneMesh(center, axis, R, halfLen, N, nSeg, holes, preview){
   const {a,e1,e2}=tubeFrame(axis);
   const k=R/(2*halfLen);
   const pt=(t,s)=>{
@@ -176,17 +189,10 @@ function coneBundle(cam, center, axis, R, halfLen, N, nSeg, holes){
     const nrm=V.norm([-k*a[0]+Math.cos(tm)*e1[0]+Math.sin(tm)*e2[0],
                       -k*a[1]+Math.cos(tm)*e1[1]+Math.sin(tm)*e2[1],
                       -k*a[2]+Math.cos(tm)*e1[2]+Math.sin(tm)*e2[2]]);
-    for(let j=0;j<nSeg;j++){
-      const s0=-halfLen+2*halfLen*j/nSeg, s1=-halfLen+2*halfLen*(j+1)/nSeg;
-      let poly=[pt(t0,s0), pt(t1,s0), pt(t1,s1), pt(t0,s1)];
-      if(holes){
-        poly=clipPolyBy(poly,holes);
-        if(poly.length<3) continue;
-      }
-      const P=poly.map(q=>proj(cam,q));
-      let zs=0; for(const q of P) zs+=q.z;
-      quads.push({pts:P, z:zs/P.length, n:nrm});
-    }
+    addWall(quads,nrm,nSeg,j=>{
+      const s=-halfLen+2*halfLen*j/nSeg;
+      return [pt(t0,s),pt(t1,s)];
+    },holes,preview);
   }
 
   // 底圆盘：平的那一块，半径从 0 到 R 都落在 s = halfLen 这个平面上
@@ -204,9 +210,7 @@ function coneBundle(cam, center, axis, R, halfLen, N, nSeg, holes){
         poly=clipPolyBy(poly,holes);
         if(poly.length<3) continue;
       }
-      const P=poly.map(q=>proj(cam,q));
-      let zs=0; for(const q of P) zs+=q.z;
-      quads.push({pts:P, z:zs/P.length, n:nrm});
+      quads.push({pts:poly,n:nrm});
     }
   }
   return quads;
@@ -297,37 +301,39 @@ function surfaceRGB(key){
   return hex.slice(1).match(/../g).map(pair=>parseInt(pair,16));
 }
 const layerBuf={A:null,B:null};
-function bufFor(key){
-  const w=Math.round(W*DPR), h=Math.round(H*DPR);
-  let c=layerBuf[key];
-  if(!c){ c=layerBuf[key]=document.createElement('canvas'); }
-  if(c.width!==w||c.height!==h){ c.width=w; c.height=h; }
-  return c;
-}
-function layerCtx(key){
-  const cv=bufFor(key), g=cv.getContext('2d');
+function layerCtx(key,scale){
+  const w=Math.round(W*scale), h=Math.round(H*scale);
+  const cv=layerBuf[key] ??= document.createElement('canvas');
+  if(cv.width!==w || cv.height!==h){ cv.width=w; cv.height=h; }
+  const g=cv.getContext('2d');
   g.setTransform(1,0,0,1,0,0);
-  g.clearRect(0,0,cv.width,cv.height);
-  g.setTransform(DPR,0,0,DPR,0,0);
+  g.clearRect(0,0,w,h);
+  g.setTransform(scale,0,0,scale,0,0);
   return g;
 }
-function paintTubeLayer(key, quads, cam){
-  const g=layerCtx(key), base=surfaceRGB(key);
+function paintTubeLayer(key,quads,cam,scale){
+  const g=layerCtx(key,scale), base=surfaceRGB(key);
   const vd=V.mul(cam.f,-1);
-  const order=quads.slice().sort((a,b)=>b.z-a.z);
+  const order=quads.map(face=>{
+    const pts=face.pts.map(p=>proj(cam,p));
+    let sum=0;
+    for(const p of pts) sum+=p.z;
+    return {pts,z:sum/pts.length,n:face.n};
+  }).sort((a,b)=>b.z-a.z);
+  g.lineWidth=2;
   for(const q of order){
-    const k=0.44+0.56*Math.max(0,V.dot(q.n||[0,0,1],vd));
+    const k=0.44+0.56*Math.max(0,V.dot(q.n,vd));
     const col=`rgb(${Math.round(base[0]*k)},${Math.round(base[1]*k)},${Math.round(base[2]*k)})`;
     g.beginPath();
     q.pts.forEach((p,i)=>i?g.lineTo(p.x,p.y):g.moveTo(p.x,p.y));
     g.closePath();
     g.fillStyle=col; g.fill();
-    g.strokeStyle=col; g.lineWidth=2; g.stroke();   // 同色描边盖住相邻面片之间 1px 的缝
+    g.strokeStyle=col; g.stroke();   // 同色描边盖住相邻面片之间 1px 的缝
   }
 }
 /* 球的投影就是圆，用径向渐变直接着到层里：比逐面片平涂顺，也没有纬度带 */
-function paintBallLayer(key, center, R, cam){
-  const g=layerCtx(key), base=surfaceRGB(key);
+function paintBallLayer(key,center,R,cam,scale){
+  const g=layerCtx(key,scale), base=surfaceRGB(key);
   const c=proj(cam,center), r=R*cam.focal;
   const grad=g.createRadialGradient(c.x-r*0.30,c.y-r*0.34,r*0.05,c.x,c.y,r*1.02);
   const mix=k=>`rgb(${Math.round(base[0]*k)},${Math.round(base[1]*k)},${Math.round(base[2]*k)})`;
@@ -368,37 +374,46 @@ function makePierceCam(){
   return cam;
 }
 
-function renderPierce(ctx){
-  // 相贯用正交投影：透视会给沿轴向伸展的从体带来近大远小，圆柱看着像圆台
-  const cam=makePierceCam();
-  // 转动视角时先降网格密度，松手后再补一帧满精度，手机上也跟得上
-  const lo = fastRender ? 0.55 : 1;
-  // 主体上被从体占住的面片裁掉（挖孔），否则不透明的壁会把从体整个盖住，看不出"穿墙"。
-  // 主体内孔半径 > 0 时它是一根圆筒，外壁内壁连同上下环形端面一起造出来。
-  const A=tubeBundle(cam,[0,0,0],[0,0,1],PIPE_A.R,PIPE_A.H,Math.round(96*lo),Math.round(34*lo),insideB,
-                     hollowMain()?PIPE_A.r:0);
-  const isBall = pipe.type==='sphere';
-  const isCone = pipe.type==='cone';
-  const B = isBall ? null
-    : isCone
-      ? coneBundle(cam,[0,pipe.e,pipe.z0],[1,0,0],pipe.R,pipe.L,Math.round(88*lo),Math.round(44*lo),insideMain)
-      : tubeBundle(cam,[0,pipe.e,pipe.z0],[1,0,0],pipe.R,pipe.L,Math.round(56*lo),Math.round(24*lo),insideMain,
-                   hollowCross()?pipe.r:0);
+// 每次重新求解都会生成新的 pipeParts。只保留当前参数的预览网格，
+// 转动、缩放和相机补间共用三维顶点，遮挡与着色仍按当前观察方向计算。
+let previewMesh=null;
+function pipeMesh(preview){
+  if(preview && previewMesh?.parts===pipeParts) return previewMesh;
+  const scale=preview ? 0.55 : 1;
+  const steps=n=>Math.round(n*scale);
+  const A=tubeMesh([0,0,0],[0,0,1],PIPE_A.R,PIPE_A.H,steps(96),steps(34),insideB,PIPE_A.r,preview);
+  const center=[0,pipe.e,pipe.z0];
+  let B=null;
+  if(pipe.type==='cone'){
+    B=coneMesh(center,[1,0,0],pipe.R,pipe.L,steps(88),steps(44),insideMain,preview);
+  }else if(pipe.type==='cylinder'){
+    B=tubeMesh(center,[1,0,0],pipe.R,pipe.L,steps(56),steps(24),insideMain,pipe.r,preview);
+  }
+  const mesh={parts:pipeParts,A,B};
+  previewMesh=preview ? mesh : null;
+  return mesh;
+}
 
-  paintTubeLayer('A',A,cam);
-  if(isBall) paintBallLayer('B',[0,pipe.e,pipe.z0],pipe.R,cam);
-  else paintTubeLayer('B',B,cam);
+function renderPierce(ctx,preview){
+  const cam=makePierceCam();
+  const {A,B}=pipeMesh(preview);
+  const isBall=pipe.type==='sphere';
+  // 拖动时只降低半透明底色的分辨率。交线、虚线与标记始终在主画布原分辨率描绘。
+  const scale=preview ? 1 : DPR;
+  paintTubeLayer('A',A,cam,scale);
+  if(isBall) paintBallLayer('B',[0,pipe.e,pipe.z0],pipe.R,cam,scale);
+  else paintTubeLayer('B',B,cam,scale);
 
   // 球比主体大时会成片压住主体的壁，所以球画在壁的下面（透过壁看球）；
   // 从体是细圆柱时反过来，管子的近侧表面本来就在壁的前面
   ctx.save();
   if(isBall){
-    ctx.globalAlpha=0.30; ctx.drawImage(bufFor('B'),0,0,W,H);
-    ctx.globalAlpha=0.25; ctx.drawImage(bufFor('A'),0,0,W,H);
+    ctx.globalAlpha=0.30; ctx.drawImage(layerBuf.B,0,0,W,H);
+    ctx.globalAlpha=0.25; ctx.drawImage(layerBuf.A,0,0,W,H);
   }else{
-    ctx.globalAlpha=0.25; ctx.drawImage(bufFor('A'),0,0,W,H);
+    ctx.globalAlpha=0.25; ctx.drawImage(layerBuf.A,0,0,W,H);
     // 圆锥的体量大，压得太实会把主体的壁整片盖掉，透明度再低一档
-    ctx.globalAlpha=isCone?0.18:0.24; ctx.drawImage(bufFor('B'),0,0,W,H);
+    ctx.globalAlpha=pipe.type==='cone'?0.18:0.24; ctx.drawImage(layerBuf.B,0,0,W,H);
   }
   ctx.restore();
 
@@ -574,11 +589,11 @@ function drawAxis(ctx,cam){
   ctx.restore();
 }
 
-function render(){
+function render(preview=false){
   const ctx=vctx;
   ctx.clearRect(0,0,W,H);
   drawAmbient(ctx,W,H);
-  if(state.mode==='pierce'){ renderPierce(ctx); return; }
+  if(state.mode==='pierce'){ renderPierce(ctx,preview); return; }
   if(!solid) return;
 
   /* 与相贯模式一致，截面也用平行投影。透视会让近侧棱比远侧棱长，
