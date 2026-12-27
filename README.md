@@ -101,4 +101,4 @@
 
 `python3 tests/performance.py` 用 Chromium 模拟手机视口，测量连续输入、旋转时的同步计算与绘图开销。可追加另一版本的项目目录做同机对照。耗时不包含屏幕刷新的等待时间，不能直接换算为真机帧率。
 
-GitHub Pages 从 main 根目录发布。详细复现参数、旧版行号和验收记录见 [维护记录](20261226progress.md)。
+GitHub Pages 从 main 根目录发布。
