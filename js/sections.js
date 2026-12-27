@@ -1,9 +1,31 @@
 'use strict';
 
+const OFFSET_SCALE=1.575;
+const parabolaTilt=90-CONE.alpha/DEG;
+
+// 以水平方向 u 为截面真形的横轴。随方位连续转动，改变倾角时不切换参考轴。
+function cuttingPlane(P,tilt,azim,off=0){
+  const th=tilt*DEG, ph=azim*DEG;
+  const n=[Math.sin(th)*Math.cos(ph),Math.sin(th)*Math.sin(ph),Math.cos(th)];
+  const u=[-Math.sin(ph),Math.cos(ph),0];
+  return {P,n,d:V.dot(n,P)+off*OFFSET_SCALE,u,w:V.cross(n,u)};
+}
+
+// 选点时优先保留有效的截面方向。锥顶、水平面或退化切面从竖直截面开始。
+function pivotAngles(solid,pivot,{tilt,azim}){
+  if(pivot.tag==='APEX') return {tilt:90,azim};
+  const [x,y]=pivot.p;
+  if(tilt && solveSection(solid,cuttingPlane(pivot.p,tilt,azim)).pts.length>=3){
+    return {tilt,azim};
+  }
+  // 竖直平面的水平法向垂直于 P 的径向，方位角与滑杆同为 0.1° 精度。
+  if(Math.hypot(x,y)>EPS) azim=Math.round((Math.atan2(y,x)/DEG+450)*10)%3600/10;
+  return {tilt:90,azim};
+}
+
 // 在截平面内沿水平法向取 X，垂直于它取 Y。
 // 每个高度 z 上，X 由平面方程确定，Y 是圆截弦的两个端点。
-function roundSection(key, n, d){
-  const O=V.mul(n,d), {u,w}=planeBasis(n);
+function roundSection(key,n,d,O,u,w){
   const a=Math.hypot(n[0],n[1]), b=n[2];
   const cone=key==='cone';
   const low=cone ? -CONE.h : -CYL.h;
@@ -59,6 +81,7 @@ function roundSection(key, n, d){
 }
 
 function polyMetrics(p2){
+  if(p2.length<3) return {area:0,perim:0};
   let a=0,p=0;
   for(let i=0;i<p2.length;i++){
     const q=p2[i], r2=p2[(i+1)%p2.length];
@@ -77,7 +100,9 @@ function principalAxes(p2){
   let sxx=0,syy=0,sxy=0;
   for(const q of p2){ const dx=q[0]-cx, dy=q[1]-cy; sxx+=dx*dx; syy+=dy*dy; sxy+=dx*dy; }
   sxx/=n; syy/=n; sxy/=n;
-  const th=0.5*Math.atan2(2*sxy, sxx-syy);
+  // 圆没有唯一的长轴，避免浮点噪声让两条辅助线在旋转时跳动。
+  const isotropic=Math.hypot(sxx-syy,2*sxy)<EPS*(sxx+syy);
+  const th=isotropic ? 0 : 0.5*Math.atan2(2*sxy,sxx-syy);
   const d1=[Math.cos(th),Math.sin(th)], d2=[-Math.sin(th),Math.cos(th)];
   const ext=dir=>{
     let mn=Infinity,mx=-Infinity,pmn=p2[0],pmx=p2[0];
@@ -117,6 +142,11 @@ function polyInfo(sec){
 function classifySection(solid, {n,d}, sec){
   const count=sec.pts.length;
   if(!count) return {name:'无截面',rule:'平面与立体不相交，请调整偏移或倾角。',size:'—'};
+  if(solid.key==='cone' && count<3 && Math.abs(d-n[2]*CONE.apex)<EPS){
+    return count===1
+      ? {name:'相交于一点',rule:'平面只经过锥顶。倾角大于临界值（约 '+parabolaTilt.toFixed(2)+'°）时得到三角形。',size:'面积 0'}
+      : {name:'相交于线段',rule:'平面沿一条母线与圆锥相切。增大倾角可得到三角形。',size:'面积 0'};
+  }
   if(count<3) return {name:count===1?'相交于一点':'相交于线段',
     rule:'平面接触立体边界，没有形成有面积的截面。',size:'面积 0'};
   const fmt=x=>x.toFixed(2);
@@ -190,8 +220,8 @@ function polySection(solid, {n,d}, O, u, w){
 }
 
 function solveSection(solid, plane){
-  const {n,d}=plane, {u,w}=planeBasis(n), O=V.mul(n,d);
-  const result=solid.smooth ? roundSection(solid.key,n,d) : polySection(solid,plane,O,u,w);
+  const {n,d}=plane, {u,w}=plane.u ? plane : planeBasis(n), O=V.mul(n,d);
+  const result=solid.smooth ? roundSection(solid.key,n,d,O,u,w) : polySection(solid,plane,O,u,w);
   const {pts=[],circle,curve}=result;
   const p2=pts.map(p=>[V.dot(V.sub(p,O),u),V.dot(V.sub(p,O),w)]);
   const metrics=circle ? {area:Math.PI*circle**2,perim:TAU*circle} : polyMetrics(p2);

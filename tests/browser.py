@@ -21,6 +21,12 @@ def exercise(page):
     js = page.evaluate
     assert js("state.tilt === +tilt.value && state.tilt === 54.7")
     page.select_option('#pivotSel', '3')
+    assert js("pivotLock.checked && off.disabled && state.off===0 && section.area>0")
+    # 主动解锁并重建旧存档用例，V3 加负偏移才得到面积约 0.09 的小三角形。
+    click('#pivotLock')
+    slider('tilt',54.7)
+    slider('azim',45)
+    slider('off',-.12)
     assert label('stArea') == '0.09'
     click('#saveBtn')
     click('[data-solid=prism]')
@@ -31,7 +37,7 @@ def exercise(page):
     click('[data-i="1"]')
     assert label('shapeName') == '正三棱柱' and label('stVerts') == '3'
     click('[data-i="0"]')
-    assert js("state.pivot===3 && pivotSel.value==='3'") and label('stArea') == '0.09'
+    assert js("state.pivot===3 && pivotSel.value==='3' && !off.disabled && state.off===-.12") and label('stArea') == '0.09'
     print('09/10/23 存档和滑杆通过')
 
     click('[data-solid=sphere]')
@@ -261,6 +267,87 @@ def exercise(page):
         click('#btnCloseModal')
     print('R3-12/14 空截面对比参考与图纸命名通过')
 
+    # R5 棱柱和棱锥覆盖所有底面棱数。每次从默认姿态选点，检查平面过 P 且截面有面积。
+    checked = js("""()=>{
+      let count=0;
+      for(const key of ORDER){
+        const variable=key==='prism'||key==='pyramid';
+        for(let faces=variable?3:6;faces<=(variable?16:6);faces++){
+          state.faces=faces;
+          setSolid(key);
+          const total=pivotList().length;
+          for(let i=1;i<total;i++){
+            setSolid(key);
+            setPivot(i);
+            const {n,d,P}=planeOf();
+            if(!state.locked || state.off!==0 || Math.abs(V.dot(n,P)-d)>1e-9 ||
+               section.area<=0 || +pivotSel.value!==i) throw Error(key+' / '+i);
+            count++;
+          }
+        }
+      }
+      return count;
+    }""")
+    assert checked == 485, checked
+    click('[data-solid=cone]')
+    page.select_option('#pivotSel', '1')
+    assert js("""state.tilt===90 && state.off===0 && pivotLock.checked && off.disabled &&
+      !state.auto && section.pts.length===3 && secName.textContent==='三角形'""")
+    slider('azim', 135)
+    slider('tilt', 63.6)
+    assert label('secName') == '相交于一点' and '锥顶' in label('planeStatus')
+    slider('tilt', 63.7)
+    assert label('secName') == '三角形'
+    slider('tilt', 90)
+    assert js("""()=>{
+      // 主视图底弦与可见底边重合，卡片和导出都不应叠加虚线。
+      return [false,true].every(sheet=>{
+        const ctx=document.createElement('canvas').getContext('2d');
+        const lines=[];
+        let start;
+        ctx.moveTo=(x,y)=>{start=[x,y]};
+        ctx.lineTo=(x,y)=>{if(ctx.getLineDash().length)lines.push([start,[x,y]]);start=[x,y]};
+        drawSectionProjection(ctx,p=>({x:-p[0],y:-p[2]}),[0,1,0],sheet);
+        return lines.length===1 && Math.abs(lines[0][0][1]-lines[0][1][1])>2;
+      });
+    }""")
+    click('#pivotLock')
+    slider('off', .01)
+    assert js("!off.disabled && lastCls.name.startsWith('双曲线')")
+    click('#pivotLock')
+    assert js("off.disabled && state.off===0 && section.pts.length===3")
+    click('[data-cam=top]')
+    click('#apexPreset')
+    page.wait_for_function('state.auto && state.azim>29')
+    assert js("""state.yaw===52 && state.pitch===21 && section.pts.length===3 &&
+        Math.abs(section.area-2.2684)<1e-8 && section.pts[2][2]===CONE.apex""")
+    click('#btnAuto')
+    assert js("!state.auto && btnAuto.getAttribute('aria-pressed')==='false'")
+    click('#saveBtn')
+    click('#parabolaPreset')
+    assert js('!pivotLock.checked && !off.disabled && !state.auto && state.pivot===0')
+    click('.saved-item:last-child .restore')
+    assert js("""off.disabled && pivotLock.checked && state.azim===saved.at(-1).azim &&
+      state.pivot===1 && !state.auto && section.pts.length===3""")
+    click('.saved-item:last-child .del')
+    click('#btnAuto')
+    slider('azim',42)
+    assert js("!state.auto && state.azim===42 && state.tilt===90 && section.pts.length===3")
+    click('#btnAuto')
+    click('[data-mode=pierce]')
+    click('[data-mode=section]')
+    assert js('!state.auto && off.disabled && state.pivot===1 && section.pts.length===3')
+    slider('tilt',0)
+    assert js('btnAuto.disabled && !state.auto')
+    click('[data-solid=pyramid]')
+    page.select_option('#pivotSel','1')
+    for count in [3,9,16]:
+        slider('faces',count)
+        assert js('state.locked && pivotOf().p[2]===PYR.apex && section.pts.length===3')
+    click('#btnResetAll')
+    assert js('!state.locked && !pivotLock.checked && !off.disabled && !state.auto && state.pivot===0')
+    print('R5 485 个旋转点、锥顶演示、三视图、手动接管、存档和重置通过')
+
     for width, height in [(320,568), (390,844), (844,390), (768,1024), (1024,768), (1280,720), (1440,900)]:
         page.set_viewport_size(dict(width=width, height=height))
         for mode in ('section','pierce'):
@@ -291,6 +378,14 @@ def exercise_sliders(page):
         assert el.evaluate("el=>(el.value-el.min)/(el.max-el.min)>.85")
         cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
 
+    page.tap('[data-solid=cone]')
+    page.tap('#apexPreset')
+    page.wait_for_function('state.auto && state.azim>29')
+    assert js('''off.disabled && section.pts.length===3 && view.getBoundingClientRect().top>=-1 &&
+        btnAuto.getBoundingClientRect().bottom<=innerHeight''')
+    drag('azim')
+    assert js('!state.auto && state.locked && section.pts.length===3')
+    page.tap('#btnResetAll')
     drag('tilt')
     assert js("state.tilt===+tilt.value && vTilt.textContent===state.tilt.toFixed(1)+'°'")
     page.click('#btnAuto')

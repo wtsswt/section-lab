@@ -68,20 +68,20 @@ var _hmt = _hmt || [];
       </div>
 
       <div id="planeWrap">
-        <div class="sec-head"><h3>平面方程</h3><span>PLANE EQ.</span></div>
+        <div id="conePresets" class="hidden-block">
+          <div class="sec-head"><h3>圆锥演示</h3><span>PRESETS</span></div>
+          <div class="presets">
+            <button id="apexPreset" class="ghost-btn" title="固定锥顶，转动经过轴线的三角形"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l13-8Z"/></svg>旋转轴截面</button>
+            <button id="parabolaPreset" class="ghost-btn" title="过原点，截平面平行于一条母线">抛物线临界截面</button>
+          </div>
+        </div>
+        <div class="sec-head"><h3>旋转点与平面</h3><span>PLANE</span></div>
+        <div class="pivot-val"><span id="pivotName">中心</span><b id="pivotVal"></b></div>
+        <p class="hint" id="pivotHint"></p>
         <div class="eq-box">
-          <code id="eqLine">0.58x + 0.58y + 0.58z = 1.50</code>
-          <p id="offsetHint">法向由倾角 θ 与方位 φ 决定，h 是归一化偏移，沿法向的实际位移为 1.575h。</p>
+          <code id="eqLine"></code>
+          <p id="offsetHint"></p>
         </div>
-
-        <button class="ghost-btn hidden-block" id="parabolaPreset" title="过原点，截平面平行于一条母线">抛物线临界截面</button>
-
-        <div class="sec-head"><h3>旋转点</h3><span>PIVOT</span></div>
-        <div class="pivot-row">
-          <select id="pivotSel" aria-label="旋转点"></select>
-          <div class="pivot-val"><span id="pivotName">中心</span><b id="pivotVal">(0.00, 0.00, 0.00)</b></div>
-        </div>
-        <p class="hint" id="pivotHint">平面绕该点旋转：θ、φ 只改姿态，h = 0 时平面恰好过该点。</p>
       </div>
 
       <div id="pipePanel" class="hidden-block">
@@ -137,7 +137,7 @@ var _hmt = _hmt || [];
     <div class="stage-head">
       <div class="stage-title">
         <div class="kicker" id="shapeKicker">SOLID · HEXAHEDRON · CUBE</div>
-        <h2 id="shapeName">正方体</h2>
+        <div class="shape-heading"><h2 id="shapeName">正方体</h2><span id="planeStatus"></span></div>
         <p id="shapeMeta">8 个顶点 · 12 条棱 · 6 个面</p>
       </div>
       <div class="stage-tools">
@@ -158,7 +158,12 @@ var _hmt = _hmt || [];
   </section>
 
   <div class="plane-bar">
-    <div class="pb-title"><b>切割平面</b><span>SECTION PLANE</span></div>
+    <div class="pivot-controls">
+      <label for="pivotSel">旋转点 P</label>
+      <select id="pivotSel" aria-label="旋转点" aria-describedby="pivotHint"></select>
+      <label class="lock"><input type="checkbox" id="pivotLock">始终过 P</label>
+      <button class="auto-btn" id="btnAuto" aria-pressed="false">自动旋转</button>
+    </div>
     <div class="pb-item">
       <div class="cap"><span>倾角 θ</span><b id="vTilt">54.7°</b></div>
       <input type="range" id="tilt" aria-label="倾角" min="0" max="90" step="0.1" value="54.7">
@@ -171,7 +176,6 @@ var _hmt = _hmt || [];
       <div class="cap"><span>偏移 h</span><b id="vOff">0.00</b></div>
       <input type="range" id="off" aria-label="偏移" min="-1" max="1" step="0.01" value="0">
     </div>
-    <button class="auto-btn" id="btnAuto">自动</button>
   </div>
   </div>
 

@@ -1,11 +1,10 @@
 'use strict';
 
 /* 状态 */
-const OFFSET_SCALE=1.575;
 const state = {
   type:'cube', faces:6, mode:'section',
   tilt:54.7, azim:45, off:0,
-  pivot:0,                       // 旋转点在 pivotList() 里的序号，0 = 立体中心
+  pivot:0, locked:false,         // 选点后锁定 h=0，解锁后可从 P 平移
   yaw:52, pitch:21, dist:6.4,
   showEdges:true, showPlane:true, fullLines:false,
   auto:false, compare:false
@@ -31,10 +30,7 @@ function flushSlider(){
 // 同一帧内点击保存、对比、导出或切换模式时，先提交最后一次输入。
 document.addEventListener('click',flushSlider,true);
 
-/* ---------------- 旋转点 ----------------
-   平面不再绕"自己在中轴上的那个点"转，而是绕立体的一个顶点转：
-   θ、φ 只改姿态，平面始终咬着这个点，h 再从它沿法向量量出距离。
-   这样"过顶点的截平面慢慢倒下去、截面由小三角形长成六边形"才看得见。 */
+/* 旋转点。0 始终为原点，旋转点的编号与存档保持一致。 */
 let pivotCache = null;
 
 function pivotList(){
@@ -74,7 +70,10 @@ function pivotList(){
       uniq.push(p);
     }
     uniq.sort((a,b)=> b[2]-a[2] || Math.atan2(a[1],a[0])-Math.atan2(b[1],b[0]));
-    uniq.forEach((p,i)=>L.push({label:`顶点 V${i+1}`, tag:'VERTEX', p}));
+    uniq.forEach((p,i)=>{
+      const apex=solid.key==='pyramid' && i===0;
+      L.push({label:apex?'锥顶 V1':`顶点 V${i+1}`,tag:apex?'APEX':'VERTEX',p});
+    });
   }
   pivotCache=L;
   return L;
@@ -86,16 +85,10 @@ function pivotOf(){
   return L[clamp(Math.round(state.pivot)||0,0,L.length-1)];
 }
 
-function planeNormal(){
-  const th = state.tilt*DEG, ph = state.azim*DEG;
-  return [Math.sin(th)*Math.cos(ph), Math.sin(th)*Math.sin(ph), Math.cos(th)];
+function planeOf(){
+  return cuttingPlane(pivotOf().p,state.tilt,state.azim,state.off);
 }
 
-function planeOf(){
-  const n = planeNormal();
-  const P = pivotOf().p;
-  return {n,d:V.dot(n,P)+state.off*OFFSET_SCALE,P};
-}
 function refreshPierce(){
   solvePierce();
   document.querySelectorAll('[data-pipe]').forEach(b=>{
@@ -158,7 +151,7 @@ function buildUI(){
   fill(document.getElementById('solidGrid'), ORDER);
 
   document.querySelectorAll('[data-solid]').forEach(b=>{
-    b.onclick=()=>{ setSolid(b.dataset.solid); };
+    b.onclick=()=>{ if(state.type!==b.dataset.solid) setSolid(b.dataset.solid); };
   });
 }
 
@@ -169,7 +162,6 @@ function syncTracks(ids){
   }
 }
 
-const parabolaTilt=90-CONE.alpha/DEG;
 function syncPlane(){
   const tilt=document.getElementById('tilt');
   const exact=state.type==='cone' && state.tilt===parabolaTilt;
@@ -191,47 +183,59 @@ function syncSliders(){
   syncPivotUI();
 }
 
-/* ---------- 旋转点下拉 ---------- */
+const pivotSelect=document.getElementById('pivotSel');
+const pivotLock=document.getElementById('pivotLock');
+const autoButton=document.getElementById('btnAuto');
+let autoRemainder=0;
+
+function setAuto(enabled){
+  state.auto=enabled && state.tilt>0;
+  autoRemainder=0;
+  autoButton.classList.toggle('on',state.auto);
+  autoButton.setAttribute('aria-pressed',String(state.auto));
+  autoButton.textContent=state.auto?'暂停旋转':'自动旋转';
+}
 function buildPivotUI(){
-  const sel=document.getElementById('pivotSel');
-  if(!sel) return;
-  const L=pivotList();
-  state.pivot=clamp(Math.round(state.pivot)||0,0,L.length-1);
-  sel.innerHTML=L.map((o,i)=>`<option value="${i}">${o.label}</option>`).join('');
-  sel.value=String(state.pivot);
-  syncPivotUI();
+  const list=pivotList();
+  state.pivot=clamp(state.pivot,0,list.length-1);
+  pivotSelect.replaceChildren(...list.map((o,i)=>new Option(o.label,i)));
+}
+function formatCoord(x){
+  return x.toFixed(2).replace('-0.00','0.00');
 }
 function syncPivotUI(){
-  const sel=document.getElementById('pivotSel');
-  if(!sel) return;
-  const L=pivotList();
-  const i=clamp(Math.round(state.pivot)||0,0,L.length-1);
-  if(sel.options.length!==L.length) buildPivotUI();
-  if(sel.value!==String(i)) sel.value=String(i);
-  const o=L[i], p=o.p;
-  document.getElementById('pivotName').innerHTML=`<i class="pivot-tag">${o.tag}</i>`;
-  document.getElementById('pivotVal').textContent=`P (${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)})`;
-  document.getElementById('pivotHint').textContent = i===0
-    ? '平面绕原点旋转。选择旋转点 P 后，h = 0 时平面通过 P。'
-    : '平面绕 P 旋转。h = 0 时平面经过 P，交集可为点、线段或有面积的截面。';
+  const {p,label}=pivotOf();
+  pivotSelect.value=String(state.pivot);
+  pivotLock.checked=state.locked;
+  document.getElementById('off').disabled=state.locked;
+  document.getElementById('pivotName').textContent=label;
+  document.getElementById('pivotVal').textContent='P ('+p.map(formatCoord).join(', ')+')';
+}
+function showPlaneHint(cls){
+  const apex=solid.key==='cone' && pivotOf().tag==='APEX' && !state.off;
+  const horizontal=state.tilt===0;
+  autoButton.disabled=horizontal;
+  autoButton.title=horizontal?'水平面不随方位角改变，请先增大倾角':'改变方位角 φ，保持观察方向';
+  const message=apex && section.pts.length<3 ? cls.rule
+    : horizontal ? '水平面不随方位角改变。增大倾角后可旋转。'
+    : apex ? '平面经过锥顶 P。改变方位角 φ 可绕锥轴转动三角形，改变倾角 θ 可调整底边长度。'
+    : state.locked ? '切割平面始终经过 P。取消勾选后可沿法向平移。'
+    : '勾选「始终过 P」可将偏移归零并锁定。拖动画布改变视角，调整方位角转动平面。';
+  const hint=document.getElementById('pivotHint');
+  if(hint.textContent!==message) hint.textContent=message;
+  const status=document.getElementById('planeStatus');
+  const text=apex && section.pts.length===1 ? '仅过锥顶，试试 θ = 90°'
+    : horizontal ? cls.name+' · 水平面' : cls.name;
+  if(status.textContent!==text) status.textContent=text;
 }
 function setPivot(i){
-  const L=pivotList();
-  state.pivot=clamp(i,0,L.length-1);
-  if(state.pivot!==0){
-    // 先按两个方向各试一版，取截面积小的那个：
-    // 凸体上"朝里挪"没有统一方向，只有比一比才知道哪边贴着这个顶点。
-    let best=null, bestA=Infinity;
-    for(const o of [-0.12,0.12]){
-      state.off=o;
-      const s=solveSection(solid, planeOf());
-      if(s.pts.length>2 && s.area<bestA){ bestA=s.area; best=o; }
-    }
-    state.off = best!==null ? best : 0;
-  } else state.off=0;
+  setAuto(false);
+  state.pivot=clamp(i,0,pivotList().length-1);
+  state.off=0;
+  state.locked=state.pivot!==0;
+  if(state.locked) Object.assign(state,pivotAngles(solid,pivotOf(),state));
   syncSliders();
   refresh();
-  markDirty();
 }
 
 /* 状态刷新 */
@@ -328,6 +332,7 @@ function setPipeType(t){
 
 function switchMode(m){
   previewUntil=0;
+  if(m!==state.mode) setAuto(false);
   state.mode=m;
   const sec = (m==='section');
   document.getElementById('modeSeg').querySelectorAll('button').forEach(b=>{
@@ -335,6 +340,7 @@ function switchMode(m){
   });
   document.getElementById('solidWrap').classList.toggle('hidden-block', !sec);
   document.getElementById('planeWrap').classList.toggle('hidden-block', !sec);
+  document.getElementById('planeStatus').classList.toggle('hidden-block', !sec);
   document.getElementById('pipePanel').classList.toggle('hidden-block', sec);
   document.getElementById('secViewWrap').classList.toggle('hidden-block', !sec);
   document.getElementById('secOrthoWrap').classList.toggle('hidden-block', !sec);
@@ -356,11 +362,12 @@ function setSolid(key, resetPlane=true){
   state.type=key;
   solid = buildSolid(key, state.faces);
   invalidatePivots();
-  if(resetPlane) state.pivot=0;
+  setAuto(false);
+  if(resetPlane) Object.assign(state,{pivot:0,locked:false});
   buildPivotUI();
   document.querySelectorAll('[data-solid]').forEach(b=>b.classList.toggle('on', b.dataset.solid===key));
 
-  document.getElementById('parabolaPreset').classList.toggle('hidden-block',key!=='cone');
+  document.getElementById('conePresets').classList.toggle('hidden-block',key!=='cone');
   // 棱数滑杆只对棱柱 / 棱锥有意义，其余立体整块隐藏，不留灰掉的控件
   const prismatic = (key==='prism'||key==='pyramid');
   document.getElementById('faceWrap').classList.toggle('hidden-block', !prismatic);
@@ -408,22 +415,29 @@ function refresh(){
   document.getElementById('secLive').textContent = hasSection?'LIVE':'IDLE';
   document.getElementById('secLive').classList.toggle('idle',!hasSection);
   document.getElementById('stPerimeter').textContent = hasSection?section.perim.toFixed(2):'—';
-  document.getElementById('stArea').textContent = hasSection?section.area.toFixed(2):'—';
+  document.getElementById('stArea').textContent = section.pts.length?section.area.toFixed(2):'—';
   document.getElementById('stVerts').textContent = hasSection?(section.curve?'—':section.pts.length):'—';
   lastCls = cls;
+  showPlaneHint(cls);
   document.getElementById('critName').textContent = cls.name;
   document.getElementById('critRule').textContent = cls.rule;
   document.getElementById('critSize').textContent = cls.size;
 
   // 平面法向提示
   const n = plane.n;
-  const nrm = `n = (${n[0].toFixed(2)}, ${n[1].toFixed(2)}, ${n[2].toFixed(2)})`;
+  const nrm = 'n = ('+n.map(formatCoord).join(', ')+')';
   document.getElementById('thumbTag').textContent = nrm;
 
   document.getElementById('offsetHint').textContent =
-    `归一化偏移 h，沿法向实际移动 ${OFFSET_SCALE}h = ${(state.off*OFFSET_SCALE).toFixed(4)}。`;
+    state.locked ? 'h = 0，平面经过旋转点 P。' :
+    `从 P 沿法向移动 ${OFFSET_SCALE}h = ${(state.off*OFFSET_SCALE).toFixed(4)}。`;
   document.getElementById('eqLine').textContent =
-    `${n[0].toFixed(2)}x + ${n[1].toFixed(2)}y + ${n[2].toFixed(2)}z = ${plane.d.toFixed(2)}`;
+    n.map((v,i)=>{
+      const magnitude=Math.abs(v).toFixed(2);
+      const negative=v<0 && magnitude!=='0.00';
+      const sign=i ? (negative?' − ':' + ') : (negative?'−':'');
+      return sign+magnitude+'xyz'[i];
+    }).join('')+' = '+formatCoord(plane.d);
 
   document.getElementById('footNote').textContent=section.pts.length===1 ? '实心点可见，空心点被挡。'
     : !hasSection ? cls.rule
@@ -517,11 +531,7 @@ document.querySelectorAll('.chip[data-toggle]').forEach(c=>{
   };
 });
 
-document.getElementById('btnAuto').onclick=function(){
-  state.auto=!state.auto;
-  this.classList.toggle('on',state.auto);
-  if(state.auto) markDirty();
-};
+autoButton.onclick=()=>setAuto(!state.auto);
 
 /* 视角：主视 / 俯视 / 左视 / 立体。都是真的把 3D 相机转过去，所以任何时候
    接着拖都能从当前方向继续转，不会从"平面图"跳回立体。
@@ -552,35 +562,64 @@ document.querySelectorAll('#viewSeg button').forEach(b=>{
 ['tilt','azim','off'].forEach(id=>{
   const el=document.getElementById(id);
   el.addEventListener('input',()=>{
-    if(id==='tilt') state.tilt=Math.round(el.value*10)/10;
+    if(id==='tilt'){
+      state.tilt=Math.round(el.value*10)/10;
+      if(!state.tilt) setAuto(false);
+    }
     if(id==='azim'){
       // 手动定位方位角时，自动旋转不能在下一帧覆盖滑杆值。
-      state.auto=false;
-      document.getElementById('btnAuto').classList.remove('on');
+      setAuto(false);
       state.azim=+el.value;
     }
-    if(id==='off') state.off=+el.value;
+    if(id==='off' && !state.locked) state.off=+el.value;
     syncPlane();
     sliderPending=true;
   });
 });
 
+function revealPlane(){
+  if(matchMedia('(max-width:960px)').matches){
+    document.querySelector('.stage-col').scrollIntoView({block:'nearest'});
+  }
+}
+document.getElementById('apexPreset').onclick=()=>{
+  // 演示从立体视角开始，避免俯视时把整块三角形看成一条直线。
+  stopFly();
+  Object.assign(state,CAM_PRESETS.iso,{azim:28});
+  camSegSet('iso');
+  setPivot(pivotList().findIndex(o=>o.tag==='APEX'));
+  setAuto(true);
+  revealPlane();
+};
 document.getElementById('parabolaPreset').onclick=()=>{
-  Object.assign(state,{pivot:0,off:0,tilt:parabolaTilt});
+  setAuto(false);
+  Object.assign(state,{pivot:0,locked:false,off:0,tilt:parabolaTilt});
+  syncSliders();
+  refresh();
+  revealPlane();
+};
+
+pivotSelect.onchange=()=>setPivot(+pivotSelect.value);
+pivotLock.onchange=()=>{
+  state.locked=pivotLock.checked;
+  if(state.locked) state.off=0;
   syncSliders();
   refresh();
 };
-
-document.getElementById('pivotSel').addEventListener('change',e=>setPivot(+e.target.value));
 
 document.getElementById('faces').addEventListener('input',e=>{
   state.faces=+e.target.value;
   document.getElementById('faceVal').textContent=state.faces;
   syncTracks(['faces']);
+  // 改棱数时锥顶仍为同一点。底面顶点已改变，明确回到原点。
+  if(pivotOf().tag==='VERTEX'){
+    Object.assign(state,{pivot:0,locked:false,off:0});
+    syncPlane();
+  }
   solid=buildSolid(state.type,state.faces);
   invalidatePivots();
-  state.pivot=0;
   buildPivotUI();
+  syncPivotUI();
   sliderPending=true;
 });
 
@@ -602,7 +641,8 @@ function addSaved(){
   if(!section || section.pts.length<3) return;
   if(saved.length>=8) saved.shift();
   saved.push({
-    name:lastCls.name, faces:state.faces, pivot:state.pivot,
+    name:lastCls.name, faces:state.faces, pivot:state.pivot, locked:state.locked,
+    solid:solidName(), point:pivotOf().label,
     perim:section.perim, area:section.area, n:section.pts.length,
     tilt:state.tilt, azim:state.azim, off:state.off, type:state.type
   });
@@ -615,23 +655,26 @@ function renderSaved(){
     box.innerHTML='<p class="empty-note">还没有存过截面。调整好平面后按上方「记录当前截面」。</p>';
   } else {
     box.innerHTML=saved.map((s,i)=>`
-      <div class="saved-item" data-i="${i}">
+      <div class="saved-item">
         <span class="idx">${String(i+1).padStart(2,'0')}</span>
-        <span class="nm">${s.name}</span>
-        <span class="mt">A ${s.area.toFixed(2)}</span>
-        <span class="del" data-del="${i}">×</span>
+        <button class="restore" data-i="${i}">
+          <span>${s.solid} · ${s.name}</span>
+          <small>${s.point} · φ ${s.azim}° · A ${s.area.toFixed(2)}</small>
+        </button>
+        <button class="del" aria-label="删除第 ${i+1} 条记录" data-del="${i}">×</button>
       </div>`).join('');
   }
-  box.querySelectorAll('.saved-item').forEach(el=>{
-    el.onclick=(e)=>{
-      if(e.target.dataset.del!==undefined){
-        saved.splice(+e.target.dataset.del,1); renderSaved(); return;
-      }
-      const s=saved[+el.dataset.i];
-      state.auto=false;
-      document.getElementById('btnAuto').classList.remove('on');
-      state.faces=s.faces; state.pivot=s.pivot; state.tilt=s.tilt; state.azim=s.azim; state.off=s.off;
+  box.querySelectorAll('.saved-item').forEach((el,i)=>{
+    el.querySelector('.del').onclick=()=>{
+      saved.splice(i,1);
+      renderSaved();
+    };
+    el.querySelector('.restore').onclick=()=>{
+      const s=saved[i];
+      state.faces=s.faces; state.pivot=s.pivot; state.locked=s.locked;
+      state.tilt=s.tilt; state.azim=s.azim; state.off=s.off;
       setSolid(s.type,false);
+      revealPlane();
     };
   });
 }
@@ -650,8 +693,8 @@ document.getElementById('btnPng').onclick=()=>{
 document.getElementById('btnResetAll').onclick=()=>{
   stopFly();
   previewUntil=0;
-  Object.assign(state,CAM_PRESETS.iso,{auto:false,showEdges:true,showPlane:true});
-  document.getElementById('btnAuto').classList.remove('on');
+  Object.assign(state,CAM_PRESETS.iso,{showEdges:true,showPlane:true});
+  setAuto(false);
   document.querySelectorAll('[data-toggle]').forEach(b=>b.classList.add('on'));
   setCompare(false);
   camSegSet('iso');
@@ -674,7 +717,7 @@ window.addEventListener('keydown',e=>{
 document.getElementById('saveBtn').onclick=addSaved;
 
 /* 主循环 */
-let last=performance.now(), autoRemainder=0;
+let last=performance.now();
 function loop(t){
   const dt=Math.min(50,t-last); last=t;
   if(previewUntil && performance.now()>=previewUntil){

@@ -303,3 +303,56 @@ test('R3-09/10：临界倾角可区分相邻截面，真形辅助线长度、中
     }
   }
 });
+
+test('R5 过锥顶旋转：整周 3600 档都固定锥顶，底边端点随方位转动',()=>{
+  const cone=buildSolid('cone'), apex=[0,0,1.28];
+  for(let step=0;step<3600;step++){
+    const phi=step/10;
+    const plane=context.cuttingPlane(apex,90,phi);
+    const sec=solveSection(cone,plane);
+    assert.equal(sec.pts.length,3);
+    const [a,b,p]=sec.pts;
+    near(a[0],-1.06*Math.sin(phi*rad));
+    near(a[1],1.06*Math.cos(phi*rad));
+    near(a[2],-.86);
+    near(b[0],-a[0]);
+    near(b[1],-a[1]);
+    near(b[2],-.86);
+    near(Math.hypot(...p.map((v,i)=>v-apex[i])),0);
+    near(sec.area,1.06*2.14);
+    near(sec.p2[0][1],sec.p2[1][1]);
+  }
+});
+
+test('R5 过锥顶的临界倾角区分点、母线、三角形，解锁平移后可离开锥顶',()=>{
+  const cone=buildSolid('cone'), apex=[0,0,1.28];
+  const critical=Math.atan2(2.14,1.06)/rad;
+  for(const phi of [0,21.3,90,135,270,359.9]){
+    for(const [tilt,count] of [[0,1],[42,1],[63.6,1],[critical,2],[63.7,3],[75,3],[90,3]]){
+      const plane=context.cuttingPlane(apex,tilt,phi);
+      const sec=solveSection(cone,plane);
+      assert.equal(sec.pts.length,count,tilt+'/'+phi);
+      for(const p of sec.pts) near(p.reduce((v,x,i)=>v+x*plane.n[i],0),plane.d);
+      if(count<3) {near(sec.area,0);near(sec.perim,0);}
+      else assert.ok(sec.area>0);
+    }
+    const plane=context.cuttingPlane(apex,90,phi,.01);
+    near(plane.d,.01575);
+    assert.ok(solveSection(cone,plane).curve);
+  }
+});
+
+test('R5 真形横轴跨越原分支时连续，始终与截面法向垂直',()=>{
+  for(const azim of [0,71,180,275]){
+    let prev;
+    for(const tilt of [0,25.8,25.9,90]){
+      const plane=context.cuttingPlane([0,0,0],tilt,azim);
+      const {u,w}=solveSection(buildSolid('cube'),plane);
+      const dot=(a,b)=>a.reduce((v,x,i)=>v+x*b[i],0);
+      near(dot(u,plane.n),0);
+      near(dot(u,w),0);
+      if(prev) near(dot(u,prev),1);
+      prev=u;
+    }
+  }
+});

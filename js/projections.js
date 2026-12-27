@@ -139,22 +139,27 @@ function drawSectionProjection(ctx,project,toEye,sheet){
     ctx.closePath();
     ctx.fillStyle=hexA(palette.cut,.12); ctx.fill();
   }
-  const axialCylinder=solid.key==='cylinder' && Math.hypot(toEye[0],toEye[1])<EPS;
+  const cylinder=solid.key==='cylinder';
+  const axialCylinder=cylinder && Math.hypot(toEye[0],toEye[1])<EPS;
+  // 侧看端面时弦与可见端边重合，保留端边，避免在实线上叠一层虚线。
+  const side=Math.abs(toEye[2])<EPS;
+  const segmentCount=pts.length===2 ? 1 : pts.length;
   const flags=pts.map((p,i)=>{
     const next=pts[(i+1)%pts.length];
+    const capChord=!section.circle && Math.abs(p[2]-next[2])<EPS &&
+      (cylinder ? Math.abs(Math.abs(p[2])-CYL.h)<EPS
+                : solid.key==='cone' && Math.abs(p[2]+CONE.h)<EPS);
+    if(side && capChord) return null;
     // 沿轴看时，柱壁上的圆弧和近端圆边重合。保留可见圆边，端面弦独立判定。
-    if(axialCylinder && section.curve){
-      const capChord=section.truncated && Math.abs(p[2]-next[2])<EPS &&
-        Math.abs(Math.abs(p[2])-CYL.h)<EPS;
-      if(!capChord && Math.min(p[2]*toEye[2],next[2]*toEye[2])<CYL.h-EPS) return null;
-    }
+    if(axialCylinder && section.curve && !capChord &&
+       Math.min(p[2]*toEye[2],next[2]*toEye[2])<CYL.h-EPS) return null;
     // 曲线的弦中点落在实体内部，沿曲线使用表面采样点判定。
     return visible(section.curve?p:V.mul(V.add(p,next),0.5));
   });
   for(const vis of [false,true]){
     ctx.beginPath();
     let pen=false;
-    for(let i=0;i<pts.length;i++){
+    for(let i=0;i<segmentCount;i++){
       if(flags[i]!==vis){ pen=false; continue; }
       const a=projected[i], b=projected[(i+1)%pts.length];
       if(!pen) ctx.moveTo(a.x,a.y);

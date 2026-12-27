@@ -622,9 +622,7 @@ function render(preview=false){
   }
   // —— 切割平面（半透明面片）
   if(state.showPlane){
-    const pl = planeOf();
-    const {u,w}=planeBasis(pl.n);
-    const O=V.mul(pl.n,pl.d);
+    const {O,u,w}=section;
     const S=1.72;
     const corners=[[-S,-S],[S,-S],[S,S],[-S,S]].map(([a,b])=>{
       return proj(cam, V.add(O, V.add(V.mul(u,a),V.mul(w,b))));
@@ -700,11 +698,16 @@ function render(preview=false){
     const sp = section.pts.map(p=>proj(cam,p));
     ctx.beginPath();
     sp.forEach((p,k)=>k?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
-    ctx.closePath();
+    if(sp.length>2) ctx.closePath();
     ctx.fillStyle=hexA(palette.cut,.24);
     ctx.fill();
     ctx.strokeStyle=hexA(palette.cut,.9);
     ctx.lineWidth=1.5;
+    ctx.stroke();
+
+    // 在绘制特征点之前描轮廓，避免把最后一个圆点重复描粗。
+    ctx.strokeStyle=hexA(palette.cut,.22);
+    ctx.lineWidth=3;
     ctx.stroke();
 
     // 顶点 / 截交线特征点
@@ -724,14 +727,10 @@ function render(preview=false){
         ctx.fillRect(p.x-1.8,p.y-1.8,3.6,3.6);
       }
     }
-    // 截面轮廓微光
-    ctx.strokeStyle=hexA(palette.cut,.22);
-    ctx.lineWidth=3;
-    ctx.stroke();
   }
 
-  // —— 旋转点标记：平面绕它转，给个准星，不然看不出平面钉在哪
-  if(state.pivot!==0){
+  // 标出选定的 P，主动锁定原点时也显示。
+  if(state.pivot!==0 || state.locked){
     const Pv=pivotOf().p, q=proj(cam,Pv);
     ctx.beginPath(); ctx.moveTo(q.x-9,q.y); ctx.lineTo(q.x+9,q.y);
     ctx.moveTo(q.x,q.y-9); ctx.lineTo(q.x,q.y+9);
